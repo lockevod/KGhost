@@ -22,8 +22,8 @@ android {
         applicationId = "com.enderthor.kghost"
         minSdk = 23
         targetSdk = 34
-        versionCode = 2026101801
-        versionName = "1.5.0"
+        versionCode = 2026112801
+        versionName = "1.5.1"
 
         // Write-only log relay (Cloudflare Worker holding the bot token + chat id as secrets). Only the
         // URL ships in the APK: whoever extracts it can drop documents into the dev chat and nothing else.
