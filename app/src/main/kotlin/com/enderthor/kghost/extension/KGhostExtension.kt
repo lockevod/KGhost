@@ -3213,7 +3213,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     gradePace = { lastGradePct?.let { raceGradePace?.pace(it, eff.ghostPick) } },
                                 )
                                 val gap = postRouteGap(integ, raceCmp, step, riderDist, eff.targetSpeedMs,
-                                    estimated = coast.quality == CoastQuality.LONG_LOSS)
+                                    estimated = coast.quality == CoastQuality.LONG_LOSS, heldPace = race.lastPostRoutePace)
                                 publishRaceGap(raceCmp, gap)
                                 if (raceCmp == RaceComparator.HISTORY) SegmentInfoHolder.set(B2_ON_HISTORY) else SegmentInfoHolder.clear()
                                 mapGhostState = null // no route frame to place the marker in

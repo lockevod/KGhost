@@ -75,7 +75,8 @@ class PostRouteRacePipelineTest {
                 st, integ, cmp, coast, riderDist, t, speed, 0.0, riderDist * 1e-5, 90.0,
                 fixOk, gradeFresh, target,
             ) { gradeCalls++; grade }
-            publish(postRouteGap(integ, cmp, step, riderDist, target, coast.quality == CoastQuality.LONG_LOSS))
+            publish(postRouteGap(integ, cmp, step, riderDist, target, coast.quality == CoastQuality.LONG_LOSS,
+                heldPace = st.lastPostRoutePace))
         }
 
         private fun routeTick(riderDist: Double, t: Double, speed: Double?) {
@@ -230,6 +231,23 @@ class PostRouteRacePipelineTest {
         r.ride(1, 6.0)
         assertTrue(r.shown.active)
         assertEquals(-0.2, r.shown.gapTimeS, 1e-6) // 6 m * 0.2 = 1.2 s of ghost in 1 s
+    }
+
+    @Test fun `HISTORY behind-metres hold the last post-route pace when this tick has none - no flicker`() {
+        val r = Rig(RaceComparator.HISTORY)
+        r.patch = 0.15
+        r.ride(100, 6.0)
+        r.routeLoaded = false
+        r.grade = 0.25
+        r.ride(10, 6.0)
+        val metres = r.shown.gapDistanceM
+        assertTrue(metres.isFinite() && metres < 0.0)
+        // Stopped: freshness drops on some ticks (field, 2026-12-06) — the number must not blink to ---.
+        repeat(6) { i ->
+            r.gradeFresh = i % 2 == 0
+            r.stop(1)
+            assertEquals(metres, r.shown.gapDistanceM, 1e-9)
+        }
     }
 
     @Test fun `stopped post-route freezes the clock`() {
