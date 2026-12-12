@@ -10,15 +10,17 @@ class RaceStepState {
     @Volatile var lastRiderDist: Double = 0.0
     @Volatile var initialised: Boolean = false
     @Volatile var historyVerdictSeen: Boolean = false
+    /** Last pace a post-route step actually raced with — display-only, for [postRouteGap]'s behind-metres. */
+    @Volatile var lastPostRoutePace: Double? = null
 
     fun reset() {
         moveStartS = null; prevTickElapsedS = null; lastRiderDist = 0.0
-        initialised = false; historyVerdictSeen = false
+        initialised = false; historyVerdictSeen = false; lastPostRoutePace = null
     }
 
     /** A fresh integrator: re-anchor and re-latch, but keep the race clock and the odometer baseline. */
     fun resetForNewRace() {
-        initialised = false; historyVerdictSeen = false
+        initialised = false; historyVerdictSeen = false; lastPostRoutePace = null
     }
 }
 
@@ -89,23 +91,24 @@ fun postRouteStep(
 ): RaceStepResult = advanceRace(
     st, integ, comparator, coast, riderDist, elapsedS, speedMs, lat, lng, hdg,
     fixAgeOk, gradeFresh, targetSpeedMs, historyPace = { null }, gradePace = gradePace,
-)
+).also { r -> r.pace?.let { st.lastPostRoutePace = it } }
 
 /**
  * The post-route GapState (sign convention of [GapState]: positive seconds = behind). Ahead/level: the
  * integrator's breadcrumb metres. Behind there is no route curve, so metres = deficit × ghost pace
  * ([postRouteBehindMetres]): TARGET → the target pace (exact on every tick); HISTORY → [step]'s pace, the one
- * the race actually used this tick, so a stale fix / stale gradient gives NaN ("---") — freshness is gated in
- * the step, never re-gated by the caller.
+ * the race actually used this tick; when this tick had none (stale fix / gradient — at a standstill that
+ * alternates tick to tick), [heldPace], the last post-route pace raced with, so the metres don't blink to "---".
+ * NaN ("---") only before any post-route pace. Freshness still gates the race itself, never the display hold.
  */
 fun postRouteGap(
     integ: GhostIntegrator, comparator: RaceComparator, step: RaceStepResult,
-    riderDist: Double, targetSpeedMs: Double, estimated: Boolean,
+    riderDist: Double, targetSpeedMs: Double, estimated: Boolean, heldPace: Double? = null,
 ): GapState {
     val metres = if (integ.gapTimeS < 0.0) {
         val ghostTpm = when (comparator) {
             RaceComparator.TARGET -> 1.0 / sanitizeTargetMs(targetSpeedMs)
-            RaceComparator.HISTORY -> step.pace
+            RaceComparator.HISTORY -> step.pace ?: heldPace
         }
         postRouteBehindMetres(-integ.gapTimeS, ghostTpm)
     } else {

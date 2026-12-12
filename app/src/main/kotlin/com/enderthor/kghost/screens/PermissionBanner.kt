@@ -1,5 +1,10 @@
 package com.enderthor.kghost.screens
 
+import android.Manifest
+import android.app.Activity
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,6 +60,18 @@ fun rememberHasAllFilesAccess(): State<Boolean> {
 fun PermissionWarningBanner(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val hasAccess by rememberHasAllFilesAccess()
+    val openSettings = {
+        runCatching { context.startActivity(StoragePermission.requestIntent(context)) }
+            .onFailure { Timber.w(it, "could not open all-files-access settings") }
+    }
+    // Below API 30 (Karoo 2) the access is the runtime WRITE_EXTERNAL_STORAGE permission, so ask with the
+    // system dialog; only a permanent denial ("don't ask again") falls back to the app's settings page.
+    val legacyRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val activity = context as? Activity
+        if (!granted && (activity == null ||
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        ) openSettings()
+    }
     if (hasAccess) return
 
     Card(
@@ -77,8 +95,11 @@ fun PermissionWarningBanner(modifier: Modifier = Modifier) {
             )
             Button(
                 onClick = {
-                    runCatching { context.startActivity(StoragePermission.requestIntent(context)) }
-                        .onFailure { Timber.w(it, "could not open all-files-access settings") }
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        legacyRequest.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else {
+                        openSettings()
+                    }
                 },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
