@@ -11,6 +11,7 @@ import com.enderthor.kghost.datatype.GapStreamDataType
 import com.enderthor.kghost.engine.CadenceProbe
 import com.enderthor.kghost.engine.CoastQuality
 import com.enderthor.kghost.engine.CoastingEstimator
+import com.enderthor.kghost.engine.RouteSkips
 import com.enderthor.kghost.engine.RaceComparator
 import com.enderthor.kghost.engine.RouteGapPublication
 import com.enderthor.kghost.engine.chooseComparator
@@ -588,6 +589,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     // The rider's last TRUSTWORTHY route distance (the monotone rail) + the odometer captured with it.
     @Volatile private var lastGoodRouteDistM: Double? = null
     @Volatile private var distMAtLastGoodM: Double? = null
+    @Volatile private var monoAtLastGoodMs: Long? = null // SystemClock.elapsedRealtime() captured with it
+    // Route spans (from, to) the rider skipped at a twice-passed junction — marker-only, see RouteSkips.
+    @Volatile private var routeSkipsM: List<Pair<Double, Double>> = emptyList()
     // The ONE "GPS lost" episode for both modes (one alert per loss, re-armed on recovery) — see GpsHealth.
     private val gpsHealth = GpsHealth(GPS_ALERT_S)
     private val gpsAlertFired: Boolean get() = gpsHealth.fired
@@ -696,6 +700,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         emptyWindowTicks = 0
         lastGoodRouteDistM = null
         distMAtLastGoodM = null
+        monoAtLastGoodMs = null
+        routeSkipsM = emptyList()
         gpsHealth.reset()
         // The previous ride's fix must not survive into the next one (field log: a new ride opened with a
         // 1288 s-old fix). Safe here: every caller has already stopped the location collector.
@@ -2772,6 +2778,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             projectorPolyline = null
                             lastGoodRouteDistM = null
                             distMAtLastGoodM = null
+                            monoAtLastGoodMs = null
+                            routeSkipsM = emptyList()
                             emptyWindowTicks = 0
                             prevSegStartM = null
                             crossedFinish = false
@@ -2792,6 +2800,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                 // On the FIRST load these are all already null/fresh, so this is a normal cold start.
                                 lastGoodRouteDistM = null // the held rider route position that anchors the marker
                                 distMAtLastGoodM = null
+                                monoAtLastGoodMs = null
+                                routeSkipsM = emptyList()
                                 emptyWindowTicks = 0
                                 prevSegStartM = null
                                 crossedFinish = false // a new route hasn't been completed yet
@@ -3028,6 +3038,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     emptyWindowTicks = 0
                                     lastGoodRouteDistM = onLine
                                     distMAtLastGoodM = distM
+                                    monoAtLastGoodMs = SystemClock.elapsedRealtime()
                                 } else if (base != null && gHdg.isFinite()) {
                                     // Recovery: after RECOVER_EMPTY_TICKS moving ticks off the window (a shortcut that
                                     // rejoined far ahead), a GLOBAL perp+heading re-acquire that adopts a new R ONLY when
@@ -3043,8 +3054,23 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                             LatLng(gLat, gLng), gHdg, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
                                             ROUTE_AMBIGUITY_GAP_M, ROUTE_AMBIGUITY_SPAN_M,
                                         )?.let {
+                                            val baseMono = monoAtLastGoodMs
+                                            if (baseOdo != null && baseMono != null) {
+                                                val endsApartM = Polyline.haversineM(
+                                                    rm.path.sampleAt(base).location, rm.path.sampleAt(it.distanceAlongM).location,
+                                                )
+                                                val sinceBaseS = (SystemClock.elapsedRealtime() - baseMono) / 1000.0
+                                                RouteSkips.skipOf(base, it.distanceAlongM, distM - baseOdo, endsApartM, sinceBaseS)?.let { skip ->
+                                                    routeSkipsM = RouteSkips.add(routeSkipsM, skip)
+                                                    Timber.i(
+                                                        "KVP route skip: R ${"%.0f".format(skip.first)}→${"%.0f".format(skip.second)} " +
+                                                            "after ${"%.0f".format(distM - baseOdo)}m ridden (marker crosses it, number unaffected)",
+                                                    )
+                                                }
+                                            }
                                             lastGoodRouteDistM = it.distanceAlongM
                                             distMAtLastGoodM = distM
+                                            monoAtLastGoodMs = SystemClock.elapsedRealtime()
                                             emptyWindowTicks = 0
                                         }
                                     }
@@ -3052,6 +3078,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             }
                         }
                         val riderR = lastGoodRouteDistM
+                        if (riderR != null && routeSkipsM.isNotEmpty()) routeSkipsM = RouteSkips.prune(routeSkipsM, riderR)
                         // R is RELIABLE when the primary window is locked or within the brief off-window grace
                         // (emptyWindowTicks < threshold). Once off-window past the threshold with no unambiguous
                         // recovery, R is a stale hold → the marker HIDES and the finish-freeze won't trip (the
@@ -3062,7 +3089,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                         // whose historical time is `rg.timeAt(R) − gapTimeS` — AHEAD ⇒ it trails you on the route,
                         // BEHIND ⇒ it runs AHEAD to chase. rg saturates at routeLen (pin-at-finish).
                         val ghostRouteDist = if (rg != null && riderR != null) {
-                            rg.distanceAt((rg.timeAt(riderR) - integ.gapTimeS).coerceAtLeast(0.0))
+                            val skipsT = routeSkipsM.map { rg.timeAt(it.first) to rg.timeAt(it.second) }
+                            rg.distanceAt(RouteSkips.ghostRouteTime(rg.timeAt(riderR), integ.gapTimeS, skipsT).coerceAtLeast(0.0))
                         } else {
                             null
                         }
