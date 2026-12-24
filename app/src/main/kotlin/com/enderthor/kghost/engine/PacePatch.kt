@@ -74,11 +74,11 @@ class PacePatch private constructor(
             val seen = HashMap<Long, MutableSet<String>>() // build-local; not retained
             for (track in tracks.sortedBy { it.startedAtEpoch }) {
                 TrackSamples.forEach(track) { s ->
-                    // A stop (at the generator's floor pace) is DROPPED, as in GradePace: the rider's race clock
-                    // freezes while stopped, so pricing old stops into the ghost hands out unearned lead. The cell
-                    // stays marked (count 0) so [pace] can't answer it with a parallel road's pace.
+                    // A stop is DROPPED, as in GradePace: the rider's race clock freezes while stopped, so pricing
+                    // old stops into the ghost hands out unearned lead. The cell stays marked (count 0) so [pace]
+                    // can't answer it with a parallel road's pace.
                     val key = pack(floor(s.lat / latStep).toInt(), floor(s.lng / lngStep).toInt(), bearingBin(s.bearingDeg))
-                    if (s.timePerM >= 1.0 / AGG_MIN_SPEED_MS) { map.getOrPut(key) { Reducer() }; return@forEach }
+                    if (s.stopped) { map.getOrPut(key) { Reducer() }; return@forEach }
                     if (!seen.getOrPut(key) { HashSet() }.add(s.trackId)) return@forEach // one pass per track per (cell,bin)
                     val r = map.getOrPut(key) { Reducer() }
                     val tpm = s.timePerM

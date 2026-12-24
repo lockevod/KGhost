@@ -459,4 +459,10 @@ class GradePaceTest {
         for (pick in GhostPick.entries) assertEquals(pick.name, g.pace(0.0, pick)!!, back.pace(0.0, pick)!!, 0.0)
         assertEquals(g.toDto(), back.toDto())
     }
+
+    @Test fun `a traffic light shorter than 40 s does not slow the flat bin`() {
+        val clean = track("a", n = 201, stepM = 20.0, gradePct = 0.0, speedMs = 5.0)
+        val lights = clean.copy(id = "lights", points = clean.points.mapIndexed { i, p -> p.copy(timeS = p.timeS + (i / 25) * 30.0) })
+        assertEquals(0.2, GradePace.build(listOf(lights)).pace(0.0, GhostPick.AVERAGE)!!, 1e-6)
+    }
 }
