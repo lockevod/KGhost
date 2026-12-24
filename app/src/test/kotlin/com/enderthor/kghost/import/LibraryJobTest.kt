@@ -211,6 +211,13 @@ class LibraryJobTest {
         assertTrue(fx.cfg.value.reconcileOwed())
     }
 
+    @Test fun `a sweep that runs out of memory keeps the debt and does not escape`() = runTest {
+        val fx = fixture()
+        fx.cfg.value = KGhostConfig(reconcileGen = 1)
+        run(fx.deps(sweep = { throw OutOfMemoryError("test") })).getOrThrow()
+        assertTrue(fx.cfg.value.reconcileOwed())
+    }
+
     @Test fun `a completed sweep acks the debt`() = runTest {
         val fx = fixture()
         fx.cfg.value = KGhostConfig(reconcileGen = 3)

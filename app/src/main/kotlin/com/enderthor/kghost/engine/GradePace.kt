@@ -224,7 +224,7 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
                 // A DWELL (red light, cafe, a photo) is DROPPED, not clipped to the floor: a stop says
                 // nothing about pace-at-gradient, and a GradePace bin is GLOBAL — bin 0 holds 80-90% of a
                 // rider's metres, so a clipped city stop moves the pace used on a country lane. (`PacePatch`
-                // can afford the clip: its 18 m cells keep the poison at the junction it happened in.)
+                // drops them too, for the race-clock reason given there.)
                 if (stepM / stepT < AGG_MIN_SPEED_MS) continue
                 val ele = here.eleM ?: continue
                 val back = pts[j]

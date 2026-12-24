@@ -1,5 +1,6 @@
 package com.enderthor.kghost.geo
 
+import com.enderthor.kghost.engine.TrackSamples
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -202,7 +203,7 @@ class SpatialIndex(val precision: Int = 6) {
         for (i in 0 until points.size - 1) {
             val a = points[i]
             val b = points[i + 1]
-            BBox.around(listOf(a, b))?.let { cells.addAll(cellsFor(it)) }
+            for (box in segmentBoxes(a, b)) cells.addAll(cellsFor(box))
         }
         return cells
     }
@@ -225,11 +226,18 @@ class SpatialIndex(val precision: Int = 6) {
         }
         val cells = HashSet<String>()
         for (i in 0 until points.size - 1) {
-            val box = BBox.around(listOf(points[i], points[i + 1])) ?: continue
-            cells.addAll(cellsFor(BBox(box.minLat - dLat, box.maxLat + dLat, box.minLng - dLng, box.maxLng + dLng)))
+            for (box in segmentBoxes(points[i], points[i + 1])) {
+                cells.addAll(cellsFor(BBox(box.minLat - dLat, box.maxLat + dLat, box.minLng - dLng, box.maxLng + dLng)))
+            }
         }
         return cells
     }
+
+    /** One segment's box — or, across a recording gap (> [TrackSamples.DROPOUT_GAP_M]), just its two ends: nothing
+     *  was ridden in between, and the rectangle of a 160 km GPS jump is ~20 M cells at FINE_PRECISION (OOM). */
+    private fun segmentBoxes(a: LatLng, b: LatLng): List<BBox> =
+        if (Polyline.haversineM(a, b) > TrackSamples.DROPOUT_GAP_M) listOfNotNull(BBox.around(listOf(a)), BBox.around(listOf(b)))
+        else listOfNotNull(BBox.around(listOf(a, b)))
 
     /** This precision's geohash cell size in degrees as (heightDeg, widthDeg). */
     private fun cellDims(): Pair<Double, Double> {

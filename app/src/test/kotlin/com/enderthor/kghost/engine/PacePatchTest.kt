@@ -56,4 +56,16 @@ class PacePatchTest {
             RecordedTrack("a", 1L, (0..8).map { i -> TrackPointDto(0.0, i * 25.0 * degPerM, i * 25.0, i * 5.0) })))
         assertNull(patch.pace(0.0, 100.0 * degPerM, Double.NaN, GhostPick.AVERAGE))
     }
+
+    @Test fun `a past stop does not slow the ghost at that spot`() {
+        // Field 2026-12-24: the clip priced a stop at 2 s/m while the rider's own clock freezes when stopped,
+        // so every old stop handed out unearned lead (~140 s of a 303 s lead).
+        fun ride(id: String, epoch: Long, stopS: Double) = RecordedTrack(id, epoch, (0..8).map { i ->
+            TrackPointDto(0.0, i * 25.0 * degPerM, i * 25.0, i * 5.0 + if (i >= 4) stopS else 0.0)
+        })
+        val patch = PacePatch.build(listOf(ride("a", 1L, 0.0), ride("b", 2L, 0.0), ride("stop", 3L, 300.0)))
+        for (pick in GhostPick.entries) for (m in listOf(80.0, 90.0, 99.0)) {
+            assertEquals("$pick at $m m", 0.2, patch.pace(0.0, m * degPerM, 90.0, pick)!!, 1e-6)
+        }
+    }
 }

@@ -152,6 +152,9 @@ private suspend fun dischargeDebts(deps: LibraryDeps) {
             throw e
         } catch (e: Exception) {
             Timber.w(e, "reconcile sweep failed; the debt stays for the next run")
+        } catch (e: OutOfMemoryError) {
+            // Not an Exception: escaping would kill the process, and the owed debt would do it again on every start.
+            Timber.w(e, "reconcile sweep ran out of memory; the debt stays for the next run")
         }
     }
 }
