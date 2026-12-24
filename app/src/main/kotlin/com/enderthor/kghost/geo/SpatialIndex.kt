@@ -1,6 +1,5 @@
 package com.enderthor.kghost.geo
 
-import com.enderthor.kghost.engine.TrackSamples
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -108,6 +107,10 @@ fun geohash(lat: Double, lng: Double, precision: Int): String {
     }
     return sb.toString()
 }
+
+/** Longest segment indexed as a full box (~23k fine cells). Well above a real GPS dropout ON PURPOSE: auto-clean
+ *  compares these cells, and a dropout left empty would let that ride displace a complete one. */
+private const val MAX_SEGMENT_BOX_M = 5_000.0
 
 /**
  * Coarse geohash grid used to prune the set of recorded tracks that could overlap a query box.
@@ -233,10 +236,10 @@ class SpatialIndex(val precision: Int = 6) {
         return cells
     }
 
-    /** One segment's box — or, across a recording gap (> [TrackSamples.DROPOUT_GAP_M]), just its two ends: nothing
-     *  was ridden in between, and the rectangle of a 160 km GPS jump is ~20 M cells at FINE_PRECISION (OOM). */
+    /** One segment's box — or, across a GPS jump (> [MAX_SEGMENT_BOX_M]), just its two ends: the rectangle of a
+     *  160 km jump is ~20 M cells at FINE_PRECISION (OOM). */
     private fun segmentBoxes(a: LatLng, b: LatLng): List<BBox> =
-        if (Polyline.haversineM(a, b) > TrackSamples.DROPOUT_GAP_M) listOfNotNull(BBox.around(listOf(a)), BBox.around(listOf(b)))
+        if (Polyline.haversineM(a, b) > MAX_SEGMENT_BOX_M) listOfNotNull(BBox.around(listOf(a)), BBox.around(listOf(b)))
         else listOfNotNull(BBox.around(listOf(a, b)))
 
     /** This precision's geohash cell size in degrees as (heightDeg, widthDeg). */

@@ -127,4 +127,12 @@ class SpatialIndexTest {
             idx.cellsForPathDilated(listOf(home, delta)),
         )
     }
+
+    @Test fun `an ordinary GPS dropout still indexes its whole box`() {
+        // Auto-clean compares these cells: an empty 3 km hole would make a ride with a dropout a "twin" of the
+        // complete one, and could archive the complete one.
+        val a = LatLng(40.0, -3.0); val b = LatLng(40.019, -2.975)
+        val idx = SpatialIndex(precision = 8)
+        assertEquals(idx.cellsFor(BBox.around(listOf(a, b))!!), idx.cellsForPath(listOf(a, b)))
+    }
 }

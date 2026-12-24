@@ -68,4 +68,13 @@ class PacePatchTest {
             assertEquals("$pick at $m m", 0.2, patch.pace(0.0, m * degPerM, 90.0, pick)!!, 1e-6)
         }
     }
+
+    @Test fun `a cell known only from a stop never borrows a parallel road's pace`() {
+        fun east(id: String, lat0: Double, stopS: Double) = RecordedTrack(id, id.hashCode().toLong(), (0..8).map { i ->
+            TrackPointDto(lat0 * degPerM, i * 25.0 * degPerM, i * 25.0, i * 2.5 + if (i >= 4) stopS else 0.0)
+        })
+        // The rider's road (lat 0) has one ride, stopped over 75-100 m; the parallel road is one cell north.
+        val patch = PacePatch.build(listOf(east("a", 0.0, 300.0), east("b1", 30.0, 0.0), east("b2", 30.0, 0.0)))
+        assertNull(patch.pace(0.0, 99.0 * degPerM, 90.0, GhostPick.AVERAGE))
+    }
 }
