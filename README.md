@@ -6,6 +6,10 @@ live on a data field and as a marker on the map.
 
 Needs All files access: grant it in the KGhost app so it can find your past rides.
 
+<img src="docs/images/data-page.png" width="220" alt="Data page with the KGhost gap field at the bottom left: 26 seconds and 142 m ahead">
+
+<sub>KGhost's gap field is at the bottom left; the other fields are from [KDouble](https://github.com/lockevod/Karoo-KDoubleType). Recorded with a replayed ride; the left/right balance values are examples.</sub>
+
 ## What it does
 
 - **Ghost Pace** — pick a target pace/speed and race a constant-pace ghost. The live gap (time
