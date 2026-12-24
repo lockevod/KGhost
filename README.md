@@ -6,9 +6,9 @@ live on a data field and as a marker on the map.
 
 Needs All files access: grant it in the KGhost app so it can find your past rides.
 
-<img src="docs/images/data-page.png" width="220" alt="Data page with the KGhost gap field at the bottom left: 26 seconds and 142 m ahead">
+<img src="docs/images/data-page.png" width="220" alt="Data page with two KGhost gap fields: the graphical one at the bottom left (26 seconds and 142 m ahead) and the numeric one above it on the right (142 m)">
 
-<sub>KGhost's gap field is at the bottom left; the other fields are from [KDouble](https://github.com/lockevod/Karoo-KDoubleType). Recorded with a replayed ride; the left/right balance values are examples.</sub>
+<sub>KGhost's graphical gap field is at the bottom left. Its numeric gap (142m, with the ghost icon) is on the right, inside a [KDouble](https://github.com/lockevod/Karoo-KDoubleType) double field; the other fields are KDouble's too. Recorded with a replayed ride; the left/right balance values are examples.</sub>
 
 ## What it does
 
