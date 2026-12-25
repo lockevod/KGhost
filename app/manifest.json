@@ -2,7 +2,8 @@
   "label": "KGhost",
   "packageName": "com.enderthor.kghost",
   "screenshotUrls": [
-    "https://raw.githubusercontent.com/lockevod/KGhost/main/docs/images/data-page.png"
+    "https://raw.githubusercontent.com/lockevod/KGhost/main/docs/images/data-page.png",
+    "https://raw.githubusercontent.com/lockevod/KGhost/main/docs/images/map-ghost.png"
   ],
   "latestApkUrl": "https://github.com/lockevod/KGhost/releases/latest/download/kghost.apk",
   "iconUrl": "https://raw.githubusercontent.com/lockevod/KGhost/main/app/kghost.png",
