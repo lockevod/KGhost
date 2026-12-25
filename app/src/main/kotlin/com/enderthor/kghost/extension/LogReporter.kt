@@ -41,8 +41,8 @@ object LogReporter {
      *  [TIMEOUT_MS] to learn the Companion is out of coverage. */
     private const val PROBE_TIMEOUT_MS = 8_000L
 
-    /** A coordinate token anywhere in the log (`lat=41.4863`, `lng=-2.31`) → redacted to `lat=•`. The
-     *  decimal separator is `.` OR `,`: on a comma locale (`lat=41,4863`) a dot-only pattern redacts the
+    /** A coordinate token anywhere in the log (`lat=12.3456`, `lng=-6.54`) → redacted to `lat=•`. The
+     *  decimal separator is `.` OR `,`: on a comma locale (`lat=12,3456`) a dot-only pattern redacts the
      *  integer degrees and uploads the decimals, which pin the rider to ~1 m once the region is known. */
     private val COORD = Regex("(lat|lng)=-?\\d+([.,]\\d+)?")
     // Rider-chosen NAMES (route / Karoo ride profile). Not coordinates, but a route named after a place

@@ -108,6 +108,10 @@ fun geohash(lat: Double, lng: Double, precision: Int): String {
     return sb.toString()
 }
 
+/** Longest segment indexed as a full box (~23k fine cells). Well above a real GPS dropout ON PURPOSE: auto-clean
+ *  compares these cells, and a dropout left empty would let that ride displace a complete one. */
+private const val MAX_SEGMENT_BOX_M = 5_000.0
+
 /**
  * Coarse geohash grid used to prune the set of recorded tracks that could overlap a query box.
  *
@@ -202,7 +206,7 @@ class SpatialIndex(val precision: Int = 6) {
         for (i in 0 until points.size - 1) {
             val a = points[i]
             val b = points[i + 1]
-            BBox.around(listOf(a, b))?.let { cells.addAll(cellsFor(it)) }
+            for (box in segmentBoxes(a, b)) cells.addAll(cellsFor(box))
         }
         return cells
     }
@@ -225,11 +229,18 @@ class SpatialIndex(val precision: Int = 6) {
         }
         val cells = HashSet<String>()
         for (i in 0 until points.size - 1) {
-            val box = BBox.around(listOf(points[i], points[i + 1])) ?: continue
-            cells.addAll(cellsFor(BBox(box.minLat - dLat, box.maxLat + dLat, box.minLng - dLng, box.maxLng + dLng)))
+            for (box in segmentBoxes(points[i], points[i + 1])) {
+                cells.addAll(cellsFor(BBox(box.minLat - dLat, box.maxLat + dLat, box.minLng - dLng, box.maxLng + dLng)))
+            }
         }
         return cells
     }
+
+    /** One segment's box — or, across a GPS jump (> [MAX_SEGMENT_BOX_M]), just its two ends: the rectangle of a
+     *  160 km jump is ~20 M cells at FINE_PRECISION (OOM). */
+    private fun segmentBoxes(a: LatLng, b: LatLng): List<BBox> =
+        if (Polyline.haversineM(a, b) > MAX_SEGMENT_BOX_M) listOfNotNull(BBox.around(listOf(a)), BBox.around(listOf(b)))
+        else listOfNotNull(BBox.around(listOf(a, b)))
 
     /** This precision's geohash cell size in degrees as (heightDeg, widthDeg). */
     private fun cellDims(): Pair<Double, Double> {

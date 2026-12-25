@@ -37,6 +37,7 @@ class PacePatch private constructor(
         // exact cell (the RIGHT road) is the safer estimate. (This is the deferred "(C)" — left as-is by
         // design; "fixing" it regresses the parallel-road guard, see PacePatchTest.)
         val r = reducers[pack(ci, cj, bb)] ?: richestNeighbour(ci, cj, bb, bearingDeg) ?: return null
+        if (r.count == 0) return null // ridden here, but only ever stopped: no pace to race
         return when (pick) {
             GhostPick.AVERAGE -> if (r.count >= AGG_MIN_LAPS) r.ema else r.last
             GhostPick.LAST -> r.last
@@ -73,7 +74,11 @@ class PacePatch private constructor(
             val seen = HashMap<Long, MutableSet<String>>() // build-local; not retained
             for (track in tracks.sortedBy { it.startedAtEpoch }) {
                 TrackSamples.forEach(track) { s ->
+                    // A stop is DROPPED, as in GradePace: the rider's race clock freezes while stopped, so pricing
+                    // old stops into the ghost hands out unearned lead. The cell stays marked (count 0) so [pace]
+                    // can't answer it with a parallel road's pace.
                     val key = pack(floor(s.lat / latStep).toInt(), floor(s.lng / lngStep).toInt(), bearingBin(s.bearingDeg))
+                    if (s.stopped) { map.getOrPut(key) { Reducer() }; return@forEach }
                     if (!seen.getOrPut(key) { HashSet() }.add(s.trackId)) return@forEach // one pass per track per (cell,bin)
                     val r = map.getOrPut(key) { Reducer() }
                     val tpm = s.timePerM

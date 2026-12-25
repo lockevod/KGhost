@@ -116,4 +116,23 @@ class SpatialIndexTest {
         val single = idx.cellsForPath(listOf(LatLng(41.38, 2.17)))
         assertEquals("single point yields its one cell", setOf(geohash(41.38, 2.17, 6)), single)
     }
+
+    @Test fun `a GPS jump indexes its two ends, not the rectangle between them`() {
+        // Field 2026-12-24: a 160 km jump filled 20 595 index cells, and ~20 M at FINE_PRECISION (OOM).
+        val home = LatLng(40.0, -3.0); val delta = LatLng(39.25, -4.6)
+        val idx = SpatialIndex(precision = 6)
+        assertEquals(idx.cellsForPath(listOf(home)) + idx.cellsForPath(listOf(delta)), idx.cellsForPath(listOf(home, delta)))
+        assertEquals(
+            idx.cellsForPathDilated(listOf(home)) + idx.cellsForPathDilated(listOf(delta)),
+            idx.cellsForPathDilated(listOf(home, delta)),
+        )
+    }
+
+    @Test fun `an ordinary GPS dropout still indexes its whole box`() {
+        // Auto-clean compares these cells: an empty 3 km hole would make a ride with a dropout a "twin" of the
+        // complete one, and could archive the complete one.
+        val a = LatLng(40.0, -3.0); val b = LatLng(40.019, -2.975)
+        val idx = SpatialIndex(precision = 8)
+        assertEquals(idx.cellsFor(BBox.around(listOf(a, b))!!), idx.cellsForPath(listOf(a, b)))
+    }
 }

@@ -170,8 +170,8 @@ class AdvModelPoisonTest {
      * ATTACK 7 — FIXED, now a REGRESSION LOCK. The global flat bin and the city.
      *
      * Bin 0 is where 80-90% of every rider's metres live, and it is GLOBAL: a red light in town used to
-     * move the pace the ghost uses on a country lane it has never seen. (`PacePatch` keeps the same dwell
-     * CLIP, and may: its cells are 18 m, so the poison stays AT the junction. A gradient bin is global.)
+     * move the pace the ghost uses on a country lane it has never seen. (`PacePatch` drops
+     * them too, for its own reason: the rider's race clock freezes while stopped.)
      *
      * Measured with the clip: 200 urban commutes with a 55 s light every 700 m answered 21.0 km/h against
      * a real moving pace of 30.1 (-30%); blended with 50 stop-free weekend rides, still -16%, i.e. 11 min

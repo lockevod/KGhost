@@ -19,14 +19,16 @@ import kotlin.math.roundToInt
  *  3: the home-drift gate ([GradePace.isHomeDrift]) and the motorised gate ([GradePace.isMotorised]) empty
  *  drift and car sessions; the DTO is unchanged. `minTpm` and `lastTpm` also changed meaning under 3 (BEST and
  *  LAST from qualifying rides only, see [GradePace.reduce]); a schema-1/2 model served while its rebuild is owed
- *  keeps the old BEST/LAST until that rebuild — an accepted continuity tradeoff for an unreleased schema. */
-const val GRADE_SCHEMA_VERSION = 3
+ *  keeps the old BEST/LAST until that rebuild — an accepted continuity tradeoff for an unreleased schema.
+ *  4: short stops ([TrackSamples.hidesStop]) no longer count as pace. */
+const val GRADE_SCHEMA_VERSION = 4
 
 /** Every constant [GradePace.foldOf] reads, stamped into the fold cache: change one and every cached fold is
  *  recomputed. Add any new foldOf input here. */
 internal val GRADE_FOLD_SIGNATURE: String =
     "bin=$GRADE_BIN_PCT max=$GRADE_MAX_PCT win=$GRADE_WINDOW_M gap=${TrackSamples.DROPOUT_GAP_M} " +
         "v=$AGG_MIN_SPEED_MS..$AGG_MAX_SPEED_MS " +
+        "stop=${TrackSamples.STOP_MIN_LOSS_S}/${TrackSamples.STOP_PACE_RATIO}/${TrackSamples.STOP_NEIGHBOURS} " +
         "drift=$DRIFT_FOOTPRINT_M/r$DRIFT_MIN_RADIUS_M/$DRIFT_MIN_CHORD_M/$DRIFT_MIN_PAIRS/g$DRIFT_MAX_GRADE_PCT " +
         "motor=$MOTOR_MIN_SPEED_MS/$MOTOR_MIN_GRADE_PCT/$MOTOR_MIN_S/$MOTOR_MIN_SHARE/$MOTOR_UPHILL_PCT/$MOTOR_UPHILL_MIN_S"
 
@@ -191,7 +193,8 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
             // sample per bin.
             val sumDt = HashMap<Int, Double>()
             val sumDd = HashMap<Int, Double>()
-            forEachGradedStep(pts) { gradePct, stepT, stepM ->
+            forEachGradedStep(pts) { i, gradePct, stepT, stepM ->
+                if (TrackSamples.hidesStop(pts, i)) return@forEachGradedStep // a red light, not a pace
                 val bin = binOf(gradePct)
                 sumDt[bin] = (sumDt[bin] ?: 0.0) + stepT
                 sumDd[bin] = (sumDd[bin] ?: 0.0) + stepM
@@ -199,9 +202,9 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
             return Fold(track.startedAtEpoch, sumDt, sumDd)
         }
 
-        /** Every step [foldOf] folds, with its trailing gradient (finite, within +-[GRADE_MAX_PCT]), seconds and
-         *  metres. THE step/gradient rule: [foldOf] and the drift gate's climbing corroboration both read it. */
-        private inline fun forEachGradedStep(pts: List<TrackPointDto>, emit: (gradePct: Double, stepT: Double, stepM: Double) -> Unit) {
+        /** Every step [foldOf] folds (before it drops short stops), with its index, trailing gradient (finite,
+         *  within +-[GRADE_MAX_PCT]), seconds and metres. THE step/gradient rule: [foldOf] and the drift gate's climbing corroboration both read it. */
+        private inline fun forEachGradedStep(pts: List<TrackPointDto>, emit: (step: Int, gradePct: Double, stepT: Double, stepM: Double) -> Unit) {
             var j = 0 // trailing index of the gradient window
             for (i in 1 until pts.size) {
                 val here = pts[i]
@@ -224,7 +227,7 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
                 // A DWELL (red light, cafe, a photo) is DROPPED, not clipped to the floor: a stop says
                 // nothing about pace-at-gradient, and a GradePace bin is GLOBAL — bin 0 holds 80-90% of a
                 // rider's metres, so a clipped city stop moves the pace used on a country lane. (`PacePatch`
-                // can afford the clip: its 18 m cells keep the poison at the junction it happened in.)
+                // drops them too, for the race-clock reason given there.)
                 if (stepM / stepT < AGG_MIN_SPEED_MS) continue
                 val ele = here.eleM ?: continue
                 val back = pts[j]
@@ -242,7 +245,7 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
                 // glitch with a genuine 20% wall. The lookup-side clamp in binOf stays — a live 25%
                 // reading legitimately maps to bin 20.
                 if (!gradePct.isFinite() || kotlin.math.abs(gradePct) > GRADE_MAX_PCT) continue
-                emit(gradePct, stepT, stepM)
+                emit(i - 1, gradePct, stepT, stepM)
             }
         }
 
@@ -296,7 +299,7 @@ class GradePace private constructor(private val bins: Map<Int, Reducer>) {
             if (rates.size < DRIFT_MIN_PAIRS || median(rates) <= Math.toDegrees(1.0 / DRIFT_MIN_RADIUS_M)) return false
             if (robustFootprintM(pts) >= DRIFT_FOOTPRINT_M) return false
             val grades = ArrayList<Double>()
-            forEachGradedStep(pts) { g, _, _ -> grades += kotlin.math.abs(g) }
+            forEachGradedStep(pts) { _, g, _, _ -> grades += kotlin.math.abs(g) }
             // Fewer graded steps than heading pairs needed → too little evidence of climbing to veto (field:
             // fit-1735819644000, 11 steps of a barometer settling after power-on, median 4.3 %, otherwise drift).
             return grades.size < DRIFT_MIN_PAIRS || median(grades) < DRIFT_MAX_GRADE_PCT
