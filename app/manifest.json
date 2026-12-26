@@ -7,9 +7,9 @@
   ],
   "latestApkUrl": "https://github.com/lockevod/KGhost/releases/latest/download/kghost.apk",
   "iconUrl": "https://raw.githubusercontent.com/lockevod/KGhost/main/app/kghost.png",
-  "latestVersion": "1.5.2",
-  "latestVersionCode": 2026122401,
+  "latestVersion": "1.5.3",
+  "latestVersionCode": 2026122601,
   "developer": "github.com/lockevod",
   "description": "Race against a ghost on your Karoo: a fixed-pace Ghost Pace or your own past self on a route, stitched into one continuous ghost. Shows the live time/distance gap on graphical and numeric data fields and draws the ghost's position on the map. Records each ride automatically and can import GPX/FIT ghosts dropped in /sdcard/KGhost. Keeps estimating during GPS dropouts. Needs All files access: grant it in the KGhost app so it can find your past rides.",
-  "releaseNotes": "Your past self no longer slows down where you once stopped (traffic lights included), so your lead is more accurate. Fixed: a big GPS jump in a ride could crash KGhost while tidying your library."
+  "releaseNotes": "Rides played back with Ride Replay are no longer saved as past rides or imported later. Tidying your library after a ride takes less time and battery."
 }
