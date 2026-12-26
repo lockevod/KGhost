@@ -85,8 +85,9 @@ cancels it). It scans `/sdcard/FitFiles` (`.fit`) and `/sdcard/KGhost` (`.fit`/`
 `SCANNING → PARSING → DONE` with running `imported · duplicates(skipped) · not-valid(failed)` counts.
 
 FITs written for a **Ride Replay** session are left out of the scan, rebuild included. While recording,
-three consecutive samples on Ride Replay's `grade` stream mark the ride as a replay: it is raced but not
-stored, and the one FIT that appears before the next ride start goes into `tracks/replay-fits.json`
+three consecutive samples on Ride Replay's `grade` stream within the first ~500 m mark the ride as a replay:
+it is raced but not stored, and the one FIT that appears within a minute of its end (and before the next ride
+starts) goes into `tracks/replay-fits.json`
 (`ReplayFits`). It is matched by file name, not time, because a replay can move the Karoo's clock.
 
 The **invariant** `imported + skippedDuplicates + failed == total` holds for every outcome, where

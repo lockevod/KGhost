@@ -1,7 +1,10 @@
 package com.enderthor.kghost.fake
 
 import com.enderthor.kghost.data.KGhostConfig
+import com.enderthor.kghost.geo.TrackStorage
 import com.enderthor.kghost.geo.TrackStore
+import com.enderthor.kghost.import_.HistoryImportRunner
+import com.enderthor.kghost.import_.ReplayFits
 import fi.nikosavola.karooext.testing.robolectric.FakeKarooRule
 import fi.nikosavola.karooext.testing.robolectric.RobolectricPump
 import io.hammerhead.karooext.models.DataPoint
@@ -30,12 +33,12 @@ class ReplayRideFakeKarooTest {
     private val tracks get() = TrackStore(File(karoo.app.filesDir, "tracks"))
 
     /** [seconds] must differ between rides: same minute + same length would dedup the second one away. */
-    private fun ride(replaying: Boolean, seconds: Int) {
+    private fun ride(replaying: Boolean, seconds: Int, replayFrom: Int = 0) {
         karoo.system.setRideState(RideState.Recording)
         // 25 m/s: enough recorder points (one per 20 m) in a few steps.
         val ride = kghost.Ride({ (41.0 + it / 111_320.0) to 2.0 }, speedMs = 25.0)
         repeat(seconds) { i ->
-            if (replaying) {
+            if (replaying && i >= replayFrom) {
                 karoo.system.setDataPoint(DataPoint(replayGrade, mapOf(DataType.Field.SINGLE to i / 10.0)))
             }
             ride.step()
@@ -59,5 +62,35 @@ class ReplayRideFakeKarooTest {
         // The fake, like the host, hands the new subscriber the replay's last sample.
         ride(replaying = false, seconds = 12)
         assertEquals("the real ride was not stored", 1, tracks.allTrackIds().size)
+    }
+
+    @Test
+    fun `a replay opened after real riding does not discard the ride`() {
+        kghost.seed(KGhostConfig(updateCheckEnabled = false, fileLogging = false, autoTidy = false))
+        kghost.startExtension()
+        ride(replaying = true, seconds = 32, replayFrom = 26)
+        assertEquals("the real ride was not stored", 1, tracks.allTrackIds().size)
+    }
+
+    @Test
+    @Config(sdk = [34], shadows = [ShadowAllFilesAccess::class])
+    fun `with all-files access the replay's FIT is ignored and the claim closes after the ride`() {
+        val fits = File(karoo.app.filesDir, "FitFiles").apply { mkdirs() }
+        val real = HistoryImportRunner.fitFilesDir
+        HistoryImportRunner.fitFilesDir = fits
+        try {
+            kghost.seed(KGhostConfig(updateCheckEnabled = false, fileLogging = false, autoTidy = false))
+            kghost.startExtension()
+            ride(replaying = true, seconds = 8)
+            File(fits, "replay.fit").writeText("")
+            RobolectricPump.advanceBy(61_000.milliseconds)
+            val state = File(TrackStorage.tracksDir(karoo.app), ReplayFits.FILE_NAME)
+            karoo.awaitValue { true.takeIf { state.isFile && "replay.fit" in state.readText() } }
+            // Closed: a file copied by hand afterwards is not taken for a replay.
+            File(fits, "copied.fit").writeText("")
+            assertEquals(setOf("replay.fit"), ReplayFits(state.parentFile!!, fits).ignored())
+        } finally {
+            HistoryImportRunner.fitFilesDir = real
+        }
     }
 }

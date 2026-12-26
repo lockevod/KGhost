@@ -31,8 +31,12 @@ class ReplayFits(tracksDir: File, private val fitFilesDir: File) {
         save(settled(load()).copy(before = names))
     }
 
-    /** A new ride starts: its FIT doesn't exist yet, so anything still pending is decided now. */
-    fun onRideStart() = synchronized(LOCK) {
+    /**
+     * The replay's FIT is here or never will be (discarded ride), so decide now and stop waiting: a claim left
+     * open would take the next file that appears, and that can be a real ride. Called shortly after the replay
+     * ends and again at every ride start, when the new ride's FIT doesn't exist yet.
+     */
+    fun closeClaim() = synchronized(LOCK) {
         val state = load()
         if (state.before != null) save(settled(state).copy(before = null))
     }

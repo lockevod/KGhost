@@ -156,7 +156,8 @@ fun selectArchivable(tracks: List<TrackMeta>): List<String> {
         val survivorDilated = HashSet<String>()
         survivors.forEach { survivorDilated.addAll(it.dilatedCells) }
         for (loser in distinctRides) {
-            if (loser in survivors) continue
+            // By id: a hand-made copy of a track file loads as a second track with the same id.
+            if (survivors.any { it.id == loser.id }) continue
             if (loser.fineCells.all { it in survivorDilated }) result.add(loser.id)
         }
     }

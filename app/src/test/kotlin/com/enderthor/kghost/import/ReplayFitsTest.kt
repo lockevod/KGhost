@@ -29,7 +29,7 @@ class ReplayFitsTest {
     private fun fit(name: String) = File(fits, name).writeText("")
 
     @Test fun `the one FIT that appears after a replay is ignored for good, the next ride's is not`() {
-        replayFits().onRideStart()
+        replayFits().closeClaim()
         replayFits().onReplayRide()
         assertEquals(emptySet<String>(), replayFits().ignored()) // the import at Idle can beat the Karoo's write
         fit("replay.fit")
@@ -41,14 +41,14 @@ class ReplayFitsTest {
     @Test fun `with no import in between, the next ride start claims the replay's FIT`() {
         replayFits().onReplayRide()
         fit("replay.fit")
-        replayFits().onRideStart()
+        replayFits().closeClaim()
         fit("real-new.fit")
         assertEquals(setOf("replay.fit"), replayFits().ignored())
     }
 
     @Test fun `a discarded replay leaves nothing to blame on the next real ride`() {
         replayFits().onReplayRide()
-        replayFits().onRideStart()
+        replayFits().closeClaim()
         fit("real-new.fit")
         assertEquals(emptySet<String>(), replayFits().ignored())
     }
@@ -85,5 +85,23 @@ class ReplayFitsTest {
             ignoredFits = { replayFits().ignored() },
         ).import(onlyNew = false).collect {}
         assertEquals(listOf("real-old"), store.allTrackIds())
+    }
+
+    @Test fun `a replay's FIT that lands while the importer is listing is still skipped`() = runTest {
+        replayFits().onReplayRide()
+        // A folder whose listing is what makes the file appear: ignoredFits() read before it would miss the FIT.
+        val racing = object : File(fits.path) {
+            override fun listFiles(filter: java.io.FileFilter?): Array<File>? {
+                fit("replay.fit")
+                return super.listFiles(filter)
+            }
+        }
+        val decoded = mutableListOf<String>()
+        HistoryImporter(
+            fitFilesDir = racing, importDir = tmp.newFolder("import"), trackStore = TrackStore(tracks),
+            fitDecode = { f, _ -> decoded += f.name; null },
+            ignoredFits = { replayFits().ignored() },
+        ).import(onlyNew = false).collect {}
+        assertEquals(listOf("real-old.fit"), decoded)
     }
 }

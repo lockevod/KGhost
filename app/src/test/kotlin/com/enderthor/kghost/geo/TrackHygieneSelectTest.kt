@@ -206,6 +206,13 @@ class TrackHygieneSelectTest {
         assertEquals(emptyList<String>(), selectArchivable(listOf(lone("a", 1_000.0), lone("b", 5_000.0), lone("c", 25_000.0))))
     }
 
+    @Test fun `a second copy of the fastest ride never archives it`() {
+        val out = selectArchivable(
+            listOf(twin("fast", 1L, 100.0), twin("fast", 1L, 100.0), twin("new1", 8L, 300.0), twin("new2", 9L, 300.0)),
+        )
+        assertEquals(emptyList<String>(), out)
+    }
+
     @Test fun `a pass cancelled during selection stops before it can archive`() {
         val pts = (0..40).map { TrackPointDto(41.0 + it * 0.0002, 2.0, it * 22.0, it * 5.0) }
         val metas = (1L..5L).map { n ->

@@ -106,7 +106,7 @@ object HistoryImportRunner {
 
     /** The two directories an import scans — one definition, so [rebuildAll]'s "are the source files
      *  still there?" guard counts exactly the files the import will read. */
-    internal val fitFilesDir = File("/sdcard/FitFiles")
+    internal var fitFilesDir = File("/sdcard/FitFiles") // var: test seam
     private val importDir = File("/sdcard/KGhost")
 
     /** Test seams (null in production): the scope jobs launch in, and the deps they run with. */

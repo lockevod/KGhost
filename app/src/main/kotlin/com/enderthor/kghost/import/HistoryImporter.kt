@@ -103,9 +103,10 @@ class HistoryImporter(
 
         val workList = ArrayList<WorkItem>()
 
+        // List FIRST: a replay's FIT landing between the two reads must be known to ignoredFits(), not missed by it.
+        val fits = fitFilesDir.listFiles { f -> isFit(f) }
         val ignored = ignoredFits()
-        fitFilesDir.listFiles { f -> isFit(f) && f.name !in ignored }
-            ?.filter(::passesFilter)
+        fits?.filter { it.name !in ignored && passesFilter(it) }
             ?.forEach { workList.add(WorkItem(it, Kind.FITFILES_FIT)) }
 
         importDir.listFiles { f -> isFit(f) }

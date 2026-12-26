@@ -1,8 +1,11 @@
 package com.enderthor.kghost.fake
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.enderthor.kghost.data.KGhostConfig
 import com.enderthor.kghost.geo.LibraryLock
 import com.enderthor.kghost.managers.ConfigurationManager
+import com.enderthor.kghost.managers.dataStore
 import fi.nikosavola.karooext.testing.robolectric.FakeKarooRule
 import fi.nikosavola.karooext.testing.robolectric.RobolectricPump
 import io.hammerhead.karooext.models.RideState
@@ -29,7 +32,7 @@ class RideEndTidyFakeKarooTest {
     @get:Rule val rules: RuleChain = RuleChain.outerRule(kghost).around(karoo)
 
     /** Rides, holds the library lock across the ride end as a running sweep would, and returns the outcome line. */
-    private fun rideEnd(sweepAcks: Boolean): String {
+    private fun rideEnd(sweepAcks: Boolean, bumpFails: Boolean = false): String {
         val log = CopyOnWriteArrayList<String>()
         Timber.plant(object : Timber.Tree() {
             override fun log(priority: Int, tag: String?, message: String, t: Throwable?) { log += message }
@@ -41,10 +44,15 @@ class RideEndTidyFakeKarooTest {
         val ride = kghost.Ride({ (41.0 + it / 111_320.0) to 2.0 }, speedMs = 25.0)
         repeat(8) { ride.step() }
 
+        // An undecodable blob makes every config write fail while reads fall back to a debt-free config.
+        if (bumpFails) runBlocking { karoo.app.dataStore.edit { it[stringPreferencesKey("kghostconfig")] = "{broken" } }
         runBlocking { LibraryLock.mutex.lock() }
         try {
             karoo.system.setRideState(RideState.Idle)
-            waitFor { runBlocking { config.loadConfigFlow().first() }.reconcileGen > 0 }
+            waitFor {
+                if (bumpFails) log.any { "reconcile debt not persisted" in it }
+                else runBlocking { config.loadConfigFlow().first() }.reconcileGen > 0
+            }
             if (sweepAcks) runBlocking { config.updateConfig { it.copy(reconcileAckGen = it.reconcileGen) } }
         } finally {
             LibraryLock.mutex.unlock()
@@ -66,5 +74,8 @@ class RideEndTidyFakeKarooTest {
         assertEquals(true, "skipped" in rideEnd(sweepAcks = true))
 
     @Test fun `runs when no sweep covered the ride`() =
-        assertEquals(false, "skipped" in rideEnd(sweepAcks = false))
+        assertEquals(true, "cand=" in rideEnd(sweepAcks = false))
+
+    @Test fun `runs when the debt could not be recorded, though the config shows none`() =
+        assertEquals(true, "cand=" in rideEnd(sweepAcks = false, bumpFails = true))
 }
