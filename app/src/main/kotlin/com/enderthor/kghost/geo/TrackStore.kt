@@ -3,6 +3,7 @@ package com.enderthor.kghost.geo
 import com.enderthor.kghost.extension.jsonForStorage
 import com.enderthor.kghost.extension.jsonWithUnknownKeys
 import com.enderthor.kghost.engine.TrackSamples
+import com.enderthor.kghost.import_.ReplayFits
 import kotlinx.serialization.encodeToString
 import timber.log.Timber
 import java.io.File
@@ -772,7 +773,10 @@ class TrackStore(private val dir: File) {
          * per-file fold cache ([GradePaceStore.FOLDS_FILE_NAME]) lives there too.
          */
         private val BOOKKEEPING_FILES =
-            setOf(INDEX_FILE, SOURCEKEYS_FILE, LEDGER_FILE, GradePaceStore.FILE_NAME, GradePaceStore.FOLDS_FILE_NAME)
+            setOf(
+                INDEX_FILE, SOURCEKEYS_FILE, LEDGER_FILE, ReplayFits.FILE_NAME,
+                GradePaceStore.FILE_NAME, GradePaceStore.FOLDS_FILE_NAME,
+            )
 
         /** Is [f] an `<id>.json` track (live or archived), not a bookkeeping file? */
         internal fun isTrackFile(f: File): Boolean =

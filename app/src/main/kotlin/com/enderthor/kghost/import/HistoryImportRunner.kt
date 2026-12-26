@@ -106,7 +106,7 @@ object HistoryImportRunner {
 
     /** The two directories an import scans — one definition, so [rebuildAll]'s "are the source files
      *  still there?" guard counts exactly the files the import will read. */
-    private val fitFilesDir = File("/sdcard/FitFiles")
+    internal val fitFilesDir = File("/sdcard/FitFiles")
     private val importDir = File("/sdcard/KGhost")
 
     /** Test seams (null in production): the scope jobs launch in, and the deps they run with. */
@@ -217,6 +217,7 @@ object HistoryImportRunner {
                         },
                         processedLedgerFile = File(tracksDir, "processed.json"),
                         onStored = onStored,
+                        ignoredFits = { ReplayFits(tracksDir, fitFilesDir).ignored() },
                     )
                 },
                 sweep = { c -> TrackStore(tracksDir).sweep(checkCancel = c, label = "reconcile") },

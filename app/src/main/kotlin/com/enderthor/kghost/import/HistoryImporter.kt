@@ -56,6 +56,8 @@ class HistoryImporter(
     // Plain (non-suspend) and invoked right after each sink.addAll, BEFORE the suspending syncLastScan:
     // a cancel landing inside that suspend must not lose the count of tracks already on disk.
     private val onStored: (added: List<RecordedTrack>, enriched: Int) -> Unit = { _, _ -> },
+    // Names in fitFilesDir to leave out of the scan (Ride Replay sessions, see [ReplayFits]).
+    private val ignoredFits: () -> Set<String> = { emptySet() },
 ) {
 
     private enum class Kind { FITFILES_FIT, IMPORT_FIT, IMPORT_GPX }
@@ -101,7 +103,8 @@ class HistoryImporter(
 
         val workList = ArrayList<WorkItem>()
 
-        fitFilesDir.listFiles { f -> isFit(f) }
+        val ignored = ignoredFits()
+        fitFilesDir.listFiles { f -> isFit(f) && f.name !in ignored }
             ?.filter(::passesFilter)
             ?.forEach { workList.add(WorkItem(it, Kind.FITFILES_FIT)) }
 

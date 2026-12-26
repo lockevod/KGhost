@@ -73,6 +73,7 @@ import com.enderthor.kghost.geo.TrackStore
 import com.enderthor.kghost.geo.TrackStorage
 import com.enderthor.kghost.geo.routeKeyOf
 import com.enderthor.kghost.import_.HistoryImportRunner
+import com.enderthor.kghost.import_.ReplayFits
 import com.enderthor.kghost.managers.ConfigurationManager
 import com.enderthor.kghost.managers.PermAlertState
 import com.enderthor.kghost.managers.PermissionAlertSchedule
@@ -120,6 +121,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
@@ -305,6 +307,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
          */
         private const val GPS_FIX_FRESH_MS = 5_000L
         private val REPLAY_GRADE_TYPE = DataType.dataTypeId("ride-replay", "grade")
+        /** Consecutive replay samples that make this ride a replay. More than one: the host can hand a new
+         *  subscriber the LAST replay's final sample, and that must not discard a real ride. */
+        private const val REPLAY_CONFIRM_SAMPLES = 3
         private const val ROUTE_PROJ_BACK_M = 120.0
         private const val ROUTE_PROJ_FWD_M = 300.0
         private const val ROUTE_PROJ_FWD_MAX_M = 400.0
@@ -541,6 +546,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     @Volatile private var lastGradePct: Double? = null
     @Volatile private var lastGradeMs: Long = 0L
     private var gradeJob: Job? = null
+    // This ride is a Ride Replay session: it is raced normally but never stored (see markReplayRide).
+    @Volatile private var replayRide = false
     // One-shot unit probe: ELEVATION_GRADE is documented as "Grade %" but a ratio (0.06) and a percent
     // (6.0) are indistinguishable in code and differ by 100x. Log the first raw sample so the unit can be
     // confirmed from a field log; normalisation, if any, belongs in the collector below and nowhere else.
@@ -2145,6 +2152,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         // Idle still gets a fresh stamp.
         if (recordingStartedEpoch == 0L) {
             recordingStartedEpoch = System.currentTimeMillis()
+            replayRide = false
+            scope.launch(Dispatchers.IO) { replayFits().onRideStart() }
             // Rotate the diagnostic log to a fresh per-ride file so each ride's logs are
             // self-contained and distinguishable. No-op when file logging is disabled.
             FileLogTree.newRide(recordingStartedEpoch)
@@ -2221,19 +2230,25 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
             // BENCH TESTING ONLY: Ride Replay can't mock the barometer, so on the bench the Karoo's own grade
             // reads ~0 on a replayed climb. Ride Replay publishes the recorded grade as its own data type
             // (percent, under SINGLE); while a replay is open it wins over the Karoo's, otherwise it reports
-            // NotAvailable and the Karoo's grade is used. Opened only when the rider turns on the settings
-            // switch (off by default); read once per ride, so a change applies from the next ride.
+            // NotAvailable and the Karoo's grade is used. Its grade is used only with the settings switch on
+            // (off by default); read once per ride, so a change applies from the next ride.
             val karooGrade = karooSystem.streamDataFlow(DataType.Type.ELEVATION_GRADE).map { false to it }
-            val grades = if (activeConfig.value.replayGrade) {
-                // A dead Ride Replay ends its stream without a final NotAvailable; synthesise one so the Karoo's
-                // grade takes over again instead of being dropped for the rest of the ride.
-                val replay = karooSystem.streamDataFlow(REPLAY_GRADE_TYPE)
-                    .onCompletion { cause -> if (cause == null) emit(StreamState.NotAvailable) }
-                    .map { true to it }
-                merge(karooGrade, replay)
-            } else {
-                karooGrade
-            }
+            val useReplayGrade = activeConfig.value.replayGrade
+            // Always subscribed, whatever the switch says: it is also how a replay is told from a real ride.
+            // Ride Replay sends one sample per replayed second, and none while no replay is playing.
+            var replaySamples = 0
+            // A dead Ride Replay ends its stream without a final NotAvailable; synthesise one so the Karoo's
+            // grade takes over again instead of being dropped for the rest of the ride.
+            val replay = karooSystem.streamDataFlow(REPLAY_GRADE_TYPE)
+                .onEach {
+                    // Not while paused: a replay opened at a café stop doesn't make the real ride a replay.
+                    replaySamples = if (it is StreamState.Streaming && !ridePaused) replaySamples + 1 else 0
+                    if (replaySamples == REPLAY_CONFIRM_SAMPLES) markReplayRide()
+                }
+                .onCompletion { cause -> if (cause == null) emit(StreamState.NotAvailable) }
+                .filter { useReplayGrade }
+                .map { true to it }
+            val grades = merge(karooGrade, replay)
             val gate = GradeSourceGate()
             gradeJob = grades.onEach { (fromReplay, state) ->
                 val wasOpen = gate.replayOpen
@@ -3480,6 +3495,19 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         return aggregateStoreCache!!
     }
 
+    private fun replayFits() =
+        ReplayFits(TrackStorage.tracksDir(applicationContext), HistoryImportRunner.fitFilesDir)
+
+    /** Ride Replay is feeding this ride: don't store it, and have imports skip the FIT the Karoo will write. */
+    private fun markReplayRide() {
+        if (replayRide) return
+        replayRide = true
+        Timber.i("KVP replay: Ride Replay is playing, this ride won't be stored")
+        // Without all-files access FitFiles can list as partial; after a grant the rest would look new.
+        if (!StoragePermission.hasAllFilesAccess(applicationContext)) return
+        scope.launch(Dispatchers.IO) { replayFits().onReplayRide() }
+    }
+
     /**
      * Called on [RideState.Idle]: persists the just-recorded ride (if it produced >= 2 decimated
      * points) to the [TrackStore] on IO, then resets the recorder for the next ride. The id and
@@ -3488,7 +3516,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     private fun finishAndSaveRecording() {
         val started = recordingStartedEpoch
         val track = recorder.build(id = started.toString(), startedAtEpoch = started)
-        if (track == null) {
+        if (replayRide) {
+            Timber.i("KVP recording: not saved (Ride Replay session)")
+        } else if (track == null) {
             // Too few decimated points → nothing recorded, so this ride won't become a future ghost.
             // Log the DISCRIMINATOR, not just the symptom: since the recorder stopped accepting stale
             // coordinates, a full-length ride whose fix never became usable lands here too, and
