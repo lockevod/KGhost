@@ -43,11 +43,17 @@ const val TIDY_RULE_VERSION = 1
 val MIN_PLAUSIBLE_MS = 0.5 / 3.6     // 0.5 km/h
 val MAX_PLAUSIBLE_MS = 80.0 / 3.6    // 80 km/h
 
-/** Per-track summary the hygiene selector needs. Built once by [trackMetaOf]; pure. */
-data class TrackMeta(
+/**
+ * Per-track summary the hygiene selector needs. Built once by [trackMetaOf]; pure.
+ *
+ * The cell sets are LAZY: they are ~90 % of the cost of a whole-library pass, and [areTwins] rejects most
+ * tracks on length and direction before it looks at a cell. Not a data class: equals/hashCode over the
+ * cells would compute them for everyone.
+ */
+class TrackMeta(
     val id: String,
-    val fineCells: Set<String>,          // precision-8 path cells (what this track must keep covered)
-    val dilatedCells: Set<String>,       // fineCells grown by one cell ring (coverage this track PROVIDES)
+    fineCells: Lazy<Set<String>>,        // precision-8 path cells (what this track must keep covered)
+    dilatedCells: Lazy<Set<String>>,     // fineCells grown by one cell ring (coverage this track PROVIDES)
     val dirFingerprint: List<LatLng>,    // points at 25/50/75 % of distance (direction, drift-tolerant)
     val totalDistanceM: Double,          // max cumulative distanceM (robust to a non-monotonic glitch)
     val totalTimeS: Double?,             // last point's cumulative timeS; null when missing / ≤ 0
@@ -59,15 +65,21 @@ data class TrackMeta(
      *  NOT defaulted on purpose: it was, and trackMetaOf's positional call then silently dropped it,
      *  leaving every production TrackMeta as RECORDED and the whole same-ride rule dead. */
     val source: Source,
-)
+) {
+    val fineCells: Set<String> by fineCells
+    val dilatedCells: Set<String> by dilatedCells
+}
 
-/** Build a [TrackMeta] from a stored track. Pure (geohash math only, no filesystem). */
-fun trackMetaOf(track: RecordedTrack): TrackMeta {
+/**
+ * Build a [TrackMeta] from a stored track. Pure (geohash math only, no filesystem). [checkCancel] runs before
+ * each lazy cell computation, so a cancelled pass still stops during selection, before anything is archived.
+ */
+fun trackMetaOf(track: RecordedTrack, checkCancel: () -> Unit = {}): TrackMeta {
     val pts = track.points
     val latLngs = pts.map { LatLng(it.lat, it.lng) }
     val index = SpatialIndex(FINE_PRECISION)
-    val fine = index.cellsForPath(latLngs)
-    val dilated = index.cellsForPathDilated(latLngs)
+    val fine = lazy(LazyThreadSafetyMode.NONE) { checkCancel(); index.cellsForPath(latLngs) }
+    val dilated = lazy(LazyThreadSafetyMode.NONE) { checkCancel(); index.cellsForPathDilated(latLngs) }
     // Use the MAX cumulative distance, not the last point's: a GPS glitch can make the last point's
     // distanceM drop below mid-track values, which would collapse all fingerprint fractions to one point.
     val totalDist = pts.maxOfOrNull { it.distanceM } ?: 0.0

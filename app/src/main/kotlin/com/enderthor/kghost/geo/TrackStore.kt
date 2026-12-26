@@ -489,7 +489,7 @@ class TrackStore(private val dir: File) {
         }
         val metas = ids.mapNotNull { id ->
             checkCancel()
-            loadTrack(id)?.let { trackMetaOf(it) }
+            loadTrack(id)?.let { trackMetaOf(it, checkCancel) }
         }
         // archive()'s return, not toArchive.size: report what moved, not what we intended to move.
         archive(selectArchivable(metas)).also { archived ->
