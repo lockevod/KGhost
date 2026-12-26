@@ -12,7 +12,7 @@ class TrackHygieneSelectTest {
     private val F = (1..20).map { "c$it" }.toSet()
     private val FP = listOf(LatLng(41.0, 2.0), LatLng(41.0, 2.05), LatLng(41.0, 2.1))
     private fun twin(id: String, epoch: Long, time: Double?, cells: Set<String> = F, fp: List<LatLng> = FP) =
-        TrackMeta(id, cells, cells, fp, totalDistanceM = 1000.0, totalTimeS = time, startedAtEpoch = epoch,
+        TrackMeta(id, lazyOf(cells), lazyOf(cells), fp, totalDistanceM = 1000.0, totalTimeS = time, startedAtEpoch = epoch,
             source = Source.RECORDED)
 
     // ---- one ride stored twice --------------------------------------------------------------
@@ -23,10 +23,10 @@ class TrackHygieneSelectTest {
     // for that route.
 
     private fun rec(id: String, epoch: Long, dist: Double, cells: Set<String> = F) =
-        TrackMeta(id, cells, cells, FP, dist, totalTimeS = 600.0, startedAtEpoch = epoch, source = Source.RECORDED)
+        TrackMeta(id, lazyOf(cells), lazyOf(cells), FP, dist, totalTimeS = 600.0, startedAtEpoch = epoch, source = Source.RECORDED)
 
     private fun scanned(id: String, epoch: Long, dist: Double, cells: Set<String> = F) =
-        TrackMeta(id, cells, cells, FP, dist, totalTimeS = 600.0, startedAtEpoch = epoch, source = Source.FITFILES_SCAN)
+        TrackMeta(id, lazyOf(cells), lazyOf(cells), FP, dist, totalTimeS = 600.0, startedAtEpoch = epoch, source = Source.FITFILES_SCAN)
 
     @Test fun `a live recording and its own scanned FIT collapse to one, even as a group of two`() {
         // The real 2026-08-19 pair: same start, 80.7 km, 10 m apart — a different sourceKey bucket.
@@ -59,8 +59,8 @@ class TrackHygieneSelectTest {
     }
 
     @Test fun `two file-sourced tracks are never collapsed by this rule`() {
-        val a = TrackMeta("scan", F, F, FP, 25_000.0, 600.0, 0L, Source.FITFILES_SCAN)
-        val b = TrackMeta("imp", F, F, FP, 24_990.0, 600.0, 0L, Source.FIT_IMPORT)
+        val a = TrackMeta("scan", lazyOf(F), lazyOf(F), FP, 25_000.0, 600.0, 0L, Source.FITFILES_SCAN)
+        val b = TrackMeta("imp", lazyOf(F), lazyOf(F), FP, 24_990.0, 600.0, 0L, Source.FIT_IMPORT)
         assertEquals(emptyList<String>(), selectArchivable(listOf(a, b)))
     }
 
@@ -69,10 +69,10 @@ class TrackHygieneSelectTest {
         // import directory, has the same route, the same hour and near-identical length — geometry cannot
         // tell it from your own. Only FITFILES_SCAN, written by this Karoo, carries that promise.
         val mine = rec("mine", 0L, 25_000.0)
-        val theirs = TrackMeta("theirs", F, F, FP, 24_950.0, 600.0, 60_000L, Source.FIT_IMPORT)
+        val theirs = TrackMeta("theirs", lazyOf(F), lazyOf(F), FP, 24_950.0, 600.0, 60_000L, Source.FIT_IMPORT)
         assertEquals("another rider's ride is not mine to archive", emptyList<String>(), selectArchivable(listOf(mine, theirs)))
         // A GPX of the same route is likewise not a recording of this ride.
-        val gpx = TrackMeta("gpx", F, F, FP, 24_950.0, 600.0, 60_000L, Source.GPX_IMPORT)
+        val gpx = TrackMeta("gpx", lazyOf(F), lazyOf(F), FP, 24_950.0, 600.0, 60_000L, Source.GPX_IMPORT)
         assertEquals(emptyList<String>(), selectArchivable(listOf(mine, gpx)))
     }
 
@@ -198,5 +198,19 @@ class TrackHygieneSelectTest {
             twin("g2-late1", 4, 700.0, B, g2fp), twin("g2-late2", 5, 700.0, B, g2fp),
         )
         assertEquals(setOf("g1-x", "g1-y", "g2-x", "g2-y"), selectArchivable(g1 + g2).toSet())
+    }
+
+    @Test fun `cells are not computed for tracks that length or direction already rules out`() {
+        val never = lazy<Set<String>> { error("cells computed for a track that cannot be a twin") }
+        fun lone(id: String, dist: Double) = TrackMeta(id, never, never, FP, dist, 600.0, 0L, Source.RECORDED)
+        assertEquals(emptyList<String>(), selectArchivable(listOf(lone("a", 1_000.0), lone("b", 5_000.0), lone("c", 25_000.0))))
+    }
+
+    @Test fun `a pass cancelled during selection stops before it can archive`() {
+        val pts = (0..40).map { TrackPointDto(41.0 + it * 0.0002, 2.0, it * 22.0, it * 5.0) }
+        val metas = (1L..5L).map { n ->
+            trackMetaOf(RecordedTrack("$n", n, pts)) { throw java.util.concurrent.CancellationException() }
+        }
+        org.junit.Assert.assertThrows(java.util.concurrent.CancellationException::class.java) { selectArchivable(metas) }
     }
 }

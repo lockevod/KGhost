@@ -5,6 +5,7 @@ import com.enderthor.kghost.BuildConfig
 import com.enderthor.kghost.FileLogTree
 import com.enderthor.kghost.R
 import com.enderthor.kghost.data.KGhostConfig
+import com.enderthor.kghost.data.reconcileOwed
 import com.enderthor.kghost.datatype.GapGraphicDataType
 import com.enderthor.kghost.datatype.GapNumericDataType
 import com.enderthor.kghost.datatype.GapStreamDataType
@@ -3542,7 +3543,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                         // Owe a reconcile: an import flushing concurrently may have stored this ride's FIT
                         // too (the add above is deliberately outside the lock). No gradeModelDirty here —
                         // only import jobs, under the lock, may set it.
-                        if (!configManager.updateConfig { it.copy(reconcileGen = it.reconcileGen + 1) }) {
+                        val owed = configManager.updateConfig { it.copy(reconcileGen = it.reconcileGen + 1) }
+                        if (!owed) {
                             Timber.w("KVP recording: reconcile debt not persisted for ${track.id}")
                         }
                         // Auto-clean: archive near-duplicate rides of this route so BEST/LAST stay solid.
@@ -3550,6 +3552,12 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             val lockT0 = SystemClock.elapsedRealtime()
                             val archived = LibraryLock.mutex.withLock {
                                 val waitMs = SystemClock.elapsedRealtime() - lockT0
+                                // The debt above is gone: a whole-library sweep ran while this waited for the
+                                // lock, and it listed the library after this ride was in it.
+                                if (owed && !configManager.loadConfigFlow().first().reconcileOwed()) {
+                                    Timber.i("KVP tidy: tidyGroup skipped for ${track.id}, a sweep just covered it")
+                                    return@withLock 0
+                                }
                                 runCatching { store.tidyGroup(track, waitMs) }.getOrElse { e ->
                                     Timber.w(e, "KVP tidy: tidyGroup failed for ${track.id}"); 0
                                 }
