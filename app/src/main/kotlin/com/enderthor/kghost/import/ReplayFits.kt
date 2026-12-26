@@ -52,7 +52,7 @@ class ReplayFits(tracksDir: File, private val fitFilesDir: File) {
         // A ride leaves exactly one FIT. Several new ones (files copied by hand) are ambiguous: importing a
         // replay is a nuisance, hiding a real ride is a loss.
         val replay = (fitNames().orEmpty() - before).singleOrNull() ?: return state
-        Timber.i("KVP replay: %s is a replay's FIT; imports will skip it", replay)
+        Timber.i("KVP replay: found the replay's FIT; imports will skip it")
         return State(ignored = state.ignored + replay)
     }
 
