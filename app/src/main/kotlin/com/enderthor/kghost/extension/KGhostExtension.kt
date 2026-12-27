@@ -5,12 +5,14 @@ import com.enderthor.kghost.BuildConfig
 import com.enderthor.kghost.FileLogTree
 import com.enderthor.kghost.R
 import com.enderthor.kghost.data.KGhostConfig
+import com.enderthor.kghost.data.reconcileOwed
 import com.enderthor.kghost.datatype.GapGraphicDataType
 import com.enderthor.kghost.datatype.GapNumericDataType
 import com.enderthor.kghost.datatype.GapStreamDataType
 import com.enderthor.kghost.engine.CadenceProbe
 import com.enderthor.kghost.engine.CoastQuality
 import com.enderthor.kghost.engine.CoastingEstimator
+import com.enderthor.kghost.engine.RelockGate
 import com.enderthor.kghost.engine.RouteSkips
 import com.enderthor.kghost.engine.RaceComparator
 import com.enderthor.kghost.engine.RouteGapPublication
@@ -68,11 +70,13 @@ import com.enderthor.kghost.geo.LibraryLock
 import com.enderthor.kghost.geo.LatLng
 import com.enderthor.kghost.geo.Polyline
 import com.enderthor.kghost.geo.PolylinePath
+import com.enderthor.kghost.geo.Projection
 import com.enderthor.kghost.geo.TrackRecorder
 import com.enderthor.kghost.geo.TrackStore
 import com.enderthor.kghost.geo.TrackStorage
 import com.enderthor.kghost.geo.routeKeyOf
 import com.enderthor.kghost.import_.HistoryImportRunner
+import com.enderthor.kghost.import_.ReplayFits
 import com.enderthor.kghost.managers.ConfigurationManager
 import com.enderthor.kghost.managers.PermAlertState
 import com.enderthor.kghost.managers.PermissionAlertSchedule
@@ -120,6 +124,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
@@ -305,6 +310,15 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
          */
         private const val GPS_FIX_FRESH_MS = 5_000L
         private val REPLAY_GRADE_TYPE = DataType.dataTypeId("ride-replay", "grade")
+        /** Consecutive replay samples that make this ride a replay. More than one: the host can hand a new
+         *  subscriber the LAST replay's final sample, and that must not discard a real ride. */
+        private const val REPLAY_CONFIRM_SAMPLES = 3
+        /** Recorded points (~20 m each) past which a replay no longer turns this ride into a replay: ~500 m of
+         *  real riding must not be thrown away because a replay was opened later. Counted per process, so a
+         *  restart in the middle of a replay still recognises it. */
+        private const val REPLAY_MAX_RECORDED_POINTS = 25
+        /** How long after a replay ride ends its FIT may still show up (the Karoo takes about 1 s). */
+        private const val REPLAY_FIT_WAIT_MS = 60_000L
         private const val ROUTE_PROJ_BACK_M = 120.0
         private const val ROUTE_PROJ_FWD_M = 300.0
         private const val ROUTE_PROJ_FWD_MAX_M = 400.0
@@ -334,6 +348,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         // second pass even a few hundred m away is refused; residual worst-case icon error is bounded by SPAN.
         private const val ROUTE_AMBIGUITY_GAP_M = 75.0
         private const val ROUTE_AMBIGUITY_SPAN_M = 200.0
+        // GPS noise allowance before another piece of the route counts as closer than the matched one.
+        private const val RELOCK_PERP_MARGIN_M = 8.0
         // Finish-freeze corroboration: the rider's ODOMETER must be within this of the route length before a
         // near-end R can freeze the gap — blocks a spurious near-end R lock from finish-freezing mid-route
         // (where the odometer is far short of the end). Generous so a real finish after a short end-shortcut
@@ -541,6 +557,12 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     @Volatile private var lastGradePct: Double? = null
     @Volatile private var lastGradeMs: Long = 0L
     private var gradeJob: Job? = null
+    // This ride is a Ride Replay session: it is raced normally but never stored (see markReplayRide).
+    @Volatile private var replayRide = false
+    // One at a time, in launch order: a ride start's closeClaim() must never land after that ride's onReplayRide().
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val replayFitsDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private var replayCloseJob: Job? = null
     // One-shot unit probe: ELEVATION_GRADE is documented as "Grade %" but a ratio (0.06) and a percent
     // (6.0) are indistinguishable in code and differ by 100x. Log the first raw sample so the unit can be
     // confirmed from a field log; normalisation, if any, belongs in the collector below and nowhere else.
@@ -589,7 +611,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     // The rider's last TRUSTWORTHY route distance (the monotone rail) + the odometer captured with it.
     @Volatile private var lastGoodRouteDistM: Double? = null
     @Volatile private var distMAtLastGoodM: Double? = null
-    @Volatile private var monoAtLastGoodMs: Long? = null // SystemClock.elapsedRealtime() captured with it
+    // Whether that position is believed yet; everything but the projection window reads R through it.
+    private val relockGate = RelockGate(ROUTE_PROJ_BACK_M, ROUTE_PROJ_FWD_M, ROUTE_PROJ_FWD_MAX_M)
     // Route spans (from, to) the rider skipped at a twice-passed junction — marker-only, see RouteSkips.
     @Volatile private var routeSkipsM: List<Pair<Double, Double>> = emptyList()
     // The ONE "GPS lost" episode for both modes (one alert per loss, re-armed on recovery) — see GpsHealth.
@@ -700,7 +723,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         emptyWindowTicks = 0
         lastGoodRouteDistM = null
         distMAtLastGoodM = null
-        monoAtLastGoodMs = null
+        relockGate.reset()
         routeSkipsM = emptyList()
         gpsHealth.reset()
         // The previous ride's fix must not survive into the next one (field log: a new ride opened with a
@@ -2145,6 +2168,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         // Idle still gets a fresh stamp.
         if (recordingStartedEpoch == 0L) {
             recordingStartedEpoch = System.currentTimeMillis()
+            replayRide = false
+            replayCloseJob?.cancel()
+            scope.launch(replayFitsDispatcher) { replayFits().closeClaim() }
             // Rotate the diagnostic log to a fresh per-ride file so each ride's logs are
             // self-contained and distinguishable. No-op when file logging is disabled.
             FileLogTree.newRide(recordingStartedEpoch)
@@ -2221,19 +2247,27 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
             // BENCH TESTING ONLY: Ride Replay can't mock the barometer, so on the bench the Karoo's own grade
             // reads ~0 on a replayed climb. Ride Replay publishes the recorded grade as its own data type
             // (percent, under SINGLE); while a replay is open it wins over the Karoo's, otherwise it reports
-            // NotAvailable and the Karoo's grade is used. Opened only when the rider turns on the settings
-            // switch (off by default); read once per ride, so a change applies from the next ride.
+            // NotAvailable and the Karoo's grade is used. Its grade is used only with the settings switch on
+            // (off by default); read once per ride, so a change applies from the next ride.
             val karooGrade = karooSystem.streamDataFlow(DataType.Type.ELEVATION_GRADE).map { false to it }
-            val grades = if (activeConfig.value.replayGrade) {
-                // A dead Ride Replay ends its stream without a final NotAvailable; synthesise one so the Karoo's
-                // grade takes over again instead of being dropped for the rest of the ride.
-                val replay = karooSystem.streamDataFlow(REPLAY_GRADE_TYPE)
-                    .onCompletion { cause -> if (cause == null) emit(StreamState.NotAvailable) }
-                    .map { true to it }
-                merge(karooGrade, replay)
-            } else {
-                karooGrade
-            }
+            val useReplayGrade = activeConfig.value.replayGrade
+            // Always subscribed, whatever the switch says: it is also how a replay is told from a real ride.
+            // Ride Replay sends one sample per replayed second; with no replay open it only sends NotAvailable.
+            var replaySamples = 0
+            // A dead Ride Replay ends its stream without a final NotAvailable; synthesise one so the Karoo's
+            // grade takes over again instead of being dropped for the rest of the ride.
+            val replay = karooSystem.streamDataFlow(REPLAY_GRADE_TYPE)
+                .onEach {
+                    // Not while paused: a replay opened at a café stop doesn't make the real ride a replay.
+                    replaySamples = if (it is StreamState.Streaming && !ridePaused) replaySamples + 1 else 0
+                    if (replaySamples == REPLAY_CONFIRM_SAMPLES && recorder.size() < REPLAY_MAX_RECORDED_POINTS) {
+                        markReplayRide()
+                    }
+                }
+                .onCompletion { cause -> if (cause == null) emit(StreamState.NotAvailable) }
+                .filter { useReplayGrade }
+                .map { true to it }
+            val grades = merge(karooGrade, replay)
             val gate = GradeSourceGate()
             gradeJob = grades.onEach { (fromReplay, state) ->
                 val wasOpen = gate.replayOpen
@@ -2292,7 +2326,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         var cachedTargetMs: Double? = null
 
         // ② route-mode per-tick state. The per-ride/route ANCHOR (projectorRoute/Polyline, race.moveStartS,
-        // vpFirstMoveElapsedS, emptyWindowTicks, lastGoodRouteDistM, distMAtLastGoodM, gpsAlertFired,
+        // vpFirstMoveElapsedS, emptyWindowTicks, lastGoodRouteDistM, distMAtLastGoodM, relockGate, gpsAlertFired,
         // wasMoving, prevSegStartM, crossedFinish, the integrator + checkpoint fields) lives in INSTANCE FIELDS
         // (declared above) so it SURVIVES a mid-ride host reconnect that cancels+relaunches this tick. It is
         // reset by resetRideAnchor() at a genuine ride end; a genuine route change resets only the route-
@@ -2778,7 +2812,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             projectorPolyline = null
                             lastGoodRouteDistM = null
                             distMAtLastGoodM = null
-                            monoAtLastGoodMs = null
+                            relockGate.reset()
                             routeSkipsM = emptyList()
                             emptyWindowTicks = 0
                             prevSegStartM = null
@@ -2800,7 +2834,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                 // On the FIRST load these are all already null/fresh, so this is a normal cold start.
                                 lastGoodRouteDistM = null // the held rider route position that anchors the marker
                                 distMAtLastGoodM = null
-                                monoAtLastGoodMs = null
+                                relockGate.reset()
                                 routeSkipsM = emptyList()
                                 emptyWindowTicks = 0
                                 prevSegStartM = null
@@ -2999,6 +3033,10 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             ) {
                                 val base = lastGoodRouteDistM
                                 val baseOdo = distMAtLastGoodM
+                                // Riding the route's own road backwards, a neighbouring leg (hairpin) points his way: a
+                                // match there is never believed at once and must advance further (RelockGate).
+                                fun onNeighbourLeg(match: Projection) =
+                                    rm.path.hasCloserRoad(LatLng(gLat, gLng), match.perpDistM, RELOCK_PERP_MARGIN_M)
                                 val onLine = if (base != null && baseOdo != null) {
                                     // Primary: small odometer-propagated window — loop-safe by route-distance span.
                                     // Perp-gated (nearestProjectionInWindowOrNull returns the nearest IN-window point
@@ -3013,32 +3051,42 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     if (gHdg.isFinite()) {
                                         rm.path.nearestProjectionByHeadingInWindowOrNull(
                                             LatLng(gLat, gLng), gHdg, base, ROUTE_PROJ_BACK_M, fwd, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
-                                        )?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
+                                        )?.takeIf { it.distanceAlongM.isFinite() && it.distanceAlongM <= routeLenM }
                                     } else {
                                         rm.path.nearestProjectionInWindowOrNull(LatLng(gLat, gLng), base, ROUTE_PROJ_BACK_M, fwd)
-                                            ?.takeIf { it.perpDistM <= ROUTE_PROJ_MAX_PERP_M }
-                                            ?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
+                                            // On a long straight the foot point can lie far outside the window.
+                                            ?.takeIf {
+                                                it.perpDistM <= ROUTE_PROJ_MAX_PERP_M && it.distanceAlongM <= routeLenM &&
+                                                    it.distanceAlongM in base - ROUTE_PROJ_BACK_M..base + fwd
+                                            }
                                     }
                                 } else if (base == null && gHdg.isFinite()) {
                                     // Bootstrap: HEADING-gated global so a closed loop (start point == finish point)
                                     // can't coin-flip R onto the end.
                                     rm.path.nearestProjectionByHeadingInWindowOrNull(
                                         LatLng(gLat, gLng), gHdg, 0.0, 0.0, routeLenM, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
-                                    )?.distanceAlongM
+                                    )
                                 } else if (base == null) {
                                     // Bootstrap with no heading yet (GPS pre-lock): perp-gated global. Accepts the rare
                                     // loop start==end coin-flip (heading refines it next tick) — better than hiding the
                                     // marker for the first seconds of every ride.
                                     rm.path.nearestProjection(LatLng(gLat, gLng))
-                                        .let { if (it.perpDistM <= ROUTE_PROJ_MAX_PERP_M) it.distanceAlongM else null }
+                                        .takeIf { it.perpDistM <= ROUTE_PROJ_MAX_PERP_M }
                                 } else {
                                     null
                                 }
                                 if (onLine != null) {
                                     emptyWindowTicks = 0
-                                    lastGoodRouteDistM = onLine
+                                    val r = onLine.distanceAlongM
+                                    lastGoodRouteDistM = r
                                     distMAtLastGoodM = distM
-                                    monoAtLastGoodMs = SystemClock.elapsedRealtime()
+                                    val neighbour = (base == null || relockGate.pending) && onNeighbourLeg(onLine)
+                                    relockGate.onLine(r, distM, SystemClock.elapsedRealtime(), routeLenM, neighbour)?.let { fromR ->
+                                        routeSkipsM = RouteSkips.prune(routeSkipsM, r, fromR)
+                                        // On a short loop the lap-2 re-lock is only believed past the half checked below.
+                                        if (crossedFinish && fromR < routeLenM * 0.5) lap2Started = true
+                                        Timber.i("KVP relock confirmed: R=${"%.0f".format(r)} after ${"%.0f".format(r - fromR)}m skips=${routeSkipsM.size}")
+                                    }
                                 } else if (base != null && gHdg.isFinite()) {
                                     // Recovery: after RECOVER_EMPTY_TICKS moving ticks off the window (a shortcut that
                                     // rejoined far ahead), a GLOBAL perp+heading re-acquire that adopts a new R ONLY when
@@ -3054,37 +3102,43 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                             LatLng(gLat, gLng), gHdg, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
                                             ROUTE_AMBIGUITY_GAP_M, ROUTE_AMBIGUITY_SPAN_M,
                                         )?.let {
-                                            val baseMono = monoAtLastGoodMs
-                                            if (baseOdo != null && baseMono != null) {
+                                            val newR = it.distanceAlongM
+                                            val nowMs = SystemClock.elapsedRealtime()
+                                            val from = relockGate.confirmed
+                                            val skip = from?.let { c ->
                                                 val endsApartM = Polyline.haversineM(
-                                                    rm.path.sampleAt(base).location, rm.path.sampleAt(it.distanceAlongM).location,
+                                                    rm.path.sampleAt(c.r).location, rm.path.sampleAt(newR).location,
                                                 )
-                                                val sinceBaseS = (SystemClock.elapsedRealtime() - baseMono) / 1000.0
-                                                RouteSkips.skipOf(base, it.distanceAlongM, distM - baseOdo, endsApartM, sinceBaseS)?.let { skip ->
-                                                    routeSkipsM = RouteSkips.add(routeSkipsM, skip)
-                                                    Timber.i(
-                                                        "KVP route skip: R ${"%.0f".format(skip.first)}→${"%.0f".format(skip.second)} " +
-                                                            "after ${"%.0f".format(distM - baseOdo)}m ridden (marker crosses it, number unaffected)",
-                                                    )
-                                                }
+                                                RouteSkips.skipOf(c.r, newR, distM - c.odoM, endsApartM, (nowMs - c.monoMs) / 1000.0)
                                             }
-                                            lastGoodRouteDistM = it.distanceAlongM
+                                            val verdict = relockGate.onRelock(
+                                                newR, distM, nowMs, routeLenM, isSkip = skip != null, neighbourLeg = onNeighbourLeg(it),
+                                            ) ?: return@let
+                                            Timber.i("KVP relock: R ${"%.0f".format(from?.r ?: base)}→${"%.0f".format(newR)} $verdict")
+                                            if (skip != null) {
+                                                routeSkipsM = RouteSkips.add(routeSkipsM, skip)
+                                                Timber.i(
+                                                    "KVP route skip: R ${"%.0f".format(skip.first)}→${"%.0f".format(skip.second)} " +
+                                                        "after ${"%.0f".format(distM - (from?.odoM ?: distM))}m ridden (marker crosses it, number unaffected)",
+                                                )
+                                            }
+                                            lastGoodRouteDistM = newR
                                             distMAtLastGoodM = distM
-                                            monoAtLastGoodMs = SystemClock.elapsedRealtime()
                                             emptyWindowTicks = 0
                                         }
                                     }
                                 }
                             }
                         }
-                        val riderR = lastGoodRouteDistM
+                        // A re-lock not believed yet = still off-route: R stays where the rider left the line.
+                        val riderR = relockGate.confirmed?.r
                         if (riderR != null && routeSkipsM.isNotEmpty()) routeSkipsM = RouteSkips.prune(routeSkipsM, riderR)
                         // R is RELIABLE when the primary window is locked or within the brief off-window grace
                         // (emptyWindowTicks < threshold). Once off-window past the threshold with no unambiguous
                         // recovery, R is a stale hold → the marker HIDES and the finish-freeze won't trip (the
                         // teleport-proof number carries). A GPS loss on-route holds emptyWindowTicks (the R block
                         // is skipped on a stale fix), so a dropout keeps the marker, only a real off-route hides it.
-                        val markerReliable = emptyWindowTicks < RECOVER_EMPTY_TICKS
+                        val markerReliable = emptyWindowTicks < RECOVER_EMPTY_TICKS && !relockGate.pending
                         // Ghost's ROUTE position (drives the marker AND the behind-distance): the route distance
                         // whose historical time is `rg.timeAt(R) − gapTimeS` — AHEAD ⇒ it trails you on the route,
                         // BEHIND ⇒ it runs AHEAD to chase. rg saturates at routeLen (pin-at-finish).
@@ -3179,7 +3233,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                         "seg=${result.tag} cmp=$raceCmp verdictSeen=${race.historyVerdictSeen} " +
                                         "grade=${lastGradePct?.let { "%.1f".format(it) } ?: "--"} " +
                                         "cov=${"%.0f".format(100.0 * integ.matchedM / (integ.matchedM + integ.filledM).coerceAtLeast(1.0))}% " +
-                                        "riderR=${lastGoodRouteDistM?.let { "%.0f".format(it) } ?: "--"} " +
+                                        "riderR=${riderR?.let { "%.0f".format(it) } ?: "--"} " +
+                                        (if (relockGate.pending) "pendingR=${"%.0f".format(lastGoodRouteDistM)} " else "") +
                                         "elapsed=${"%.0f".format(elapsedS)} fresh=$fresh " +
                                         "rejoin=$lastRejoinActive " +
                                         "speed=${speedMs?.let { "%.1f".format(it) } ?: "null"} showMap=${cfg.showGhostOnMap}",
@@ -3480,6 +3535,19 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         return aggregateStoreCache!!
     }
 
+    private fun replayFits() =
+        ReplayFits(TrackStorage.tracksDir(applicationContext), HistoryImportRunner.fitFilesDir)
+
+    /** Ride Replay is feeding this ride: don't store it, and have imports skip the FIT the Karoo will write. */
+    private fun markReplayRide() {
+        if (replayRide) return
+        replayRide = true
+        Timber.i("KVP replay: Ride Replay is playing, this ride won't be stored")
+        // Without all-files access FitFiles can list as partial; after a grant the rest would look new.
+        if (!StoragePermission.hasAllFilesAccess(applicationContext)) return
+        scope.launch(replayFitsDispatcher) { replayFits().onReplayRide() }
+    }
+
     /**
      * Called on [RideState.Idle]: persists the just-recorded ride (if it produced >= 2 decimated
      * points) to the [TrackStore] on IO, then resets the recorder for the next ride. The id and
@@ -3488,7 +3556,13 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     private fun finishAndSaveRecording() {
         val started = recordingStartedEpoch
         val track = recorder.build(id = started.toString(), startedAtEpoch = started)
-        if (track == null) {
+        if (replayRide) {
+            Timber.i("KVP recording: not saved (Ride Replay session)")
+            replayCloseJob = scope.launch {
+                delay(REPLAY_FIT_WAIT_MS)
+                withContext(replayFitsDispatcher) { replayFits().closeClaim() }
+            }
+        } else if (track == null) {
             // Too few decimated points → nothing recorded, so this ride won't become a future ghost.
             // Log the DISCRIMINATOR, not just the symptom: since the recorder stopped accepting stale
             // coordinates, a full-length ride whose fix never became usable lands here too, and
@@ -3512,7 +3586,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                         // Owe a reconcile: an import flushing concurrently may have stored this ride's FIT
                         // too (the add above is deliberately outside the lock). No gradeModelDirty here —
                         // only import jobs, under the lock, may set it.
-                        if (!configManager.updateConfig { it.copy(reconcileGen = it.reconcileGen + 1) }) {
+                        val owed = configManager.updateConfig { it.copy(reconcileGen = it.reconcileGen + 1) }
+                        if (!owed) {
                             Timber.w("KVP recording: reconcile debt not persisted for ${track.id}")
                         }
                         // Auto-clean: archive near-duplicate rides of this route so BEST/LAST stay solid.
@@ -3520,6 +3595,12 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             val lockT0 = SystemClock.elapsedRealtime()
                             val archived = LibraryLock.mutex.withLock {
                                 val waitMs = SystemClock.elapsedRealtime() - lockT0
+                                // The debt above is gone: a whole-library sweep ran while this waited for the
+                                // lock, and it listed the library after this ride was in it.
+                                if (owed && !configManager.loadConfigFlow().first().reconcileOwed()) {
+                                    Timber.i("KVP tidy: tidyGroup skipped for ${track.id}, a sweep just covered it")
+                                    return@withLock 0
+                                }
                                 runCatching { store.tidyGroup(track, waitMs) }.getOrElse { e ->
                                     Timber.w(e, "KVP tidy: tidyGroup failed for ${track.id}"); 0
                                 }

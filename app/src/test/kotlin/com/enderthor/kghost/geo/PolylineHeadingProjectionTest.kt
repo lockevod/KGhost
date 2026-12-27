@@ -1,6 +1,7 @@
 package com.enderthor.kghost.geo
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -60,6 +61,25 @@ class PolylineHeadingProjectionTest {
             maxPerpM = 40.0, maxHeadingDiffDeg = 60.0,
         )
         assertNull(p)
+    }
+
+    @Test
+    fun `the match stays inside the window on a long straight that only overlaps it`() {
+        val straight = PolylinePath(listOf(LatLng(41.0, 2.0), LatLng(41.0 + 3000.0 / 111_320.0, 2.0)))
+        val rider = straight.sampleAt(500.0).location
+        assertNull(straight.nearestProjectionByHeadingInWindowOrNull(rider, 0.0, 900.0, 120.0, 300.0, 40.0, 45.0))
+        assertEquals(500.0, straight.nearestProjectionByHeadingInWindowOrNull(rider, 0.0, 600.0, 120.0, 300.0, 40.0, 45.0)!!.distanceAlongM, 0.5)
+    }
+
+    @Test
+    fun `a neighbouring leg is recognised when the rider is on the other one`() {
+        fun at(n: Double, e: Double) = LatLng(41.0 + n / 111_320.0, 2.0 + e / (111_320.0 * Math.cos(Math.toRadians(41.0))))
+        val hairpin = PolylinePath(listOf(at(0.0, 0.0), at(300.0, 0.0), at(300.0, 25.0), at(0.0, 25.0)))
+        val rider = at(150.0, 25.0) // on the second leg, heading north: only the first one points his way
+        val match = hairpin.nearestProjectionByHeadingInWindowOrNull(rider, 0.0, 0.0, 0.0, hairpin.totalM, 40.0, 45.0)!!
+        assertEquals(25.0, match.perpDistM, 1.0)
+        assertTrue(hairpin.hasCloserRoad(rider, match.perpDistM, 8.0))
+        assertFalse("GPS noise is not another road", hairpin.hasCloserRoad(at(150.0, 6.0), 6.0, 8.0))
     }
 
     // --- nearestProjectionByHeadingUnambiguousOrNull: refuse-to-guess global re-acquire ---

@@ -42,10 +42,11 @@ object RouteSkips {
     const val PRUNE_MARGIN_M = 150.0
 
     /** Drops the skips the rider is now riding (he went back and took the part he had skipped), so they
-     *  can't reactivate and pull the marker back when he passes their end. R up to [PRUNE_MARGIN_M] behind a
-     *  skip's end is window jitter at the rejoin, not riding it. */
-    fun prune(skips: List<Pair<Double, Double>>, riderR: Double): List<Pair<Double, Double>> =
-        skips.filterNot { riderR > it.first && riderR < it.second - PRUNE_MARGIN_M }
+     *  can't reactivate and pull the marker back when he passes their end. [fromR] = where the stretch that
+     *  brought him to [riderR] began, when it was only believed afterwards (a held re-lock).
+     *  R up to [PRUNE_MARGIN_M] behind a skip's end is window jitter at the rejoin, not riding it. */
+    fun prune(skips: List<Pair<Double, Double>>, riderR: Double, fromR: Double = riderR): List<Pair<Double, Double>> =
+        skips.filterNot { riderR > it.first && fromR < it.second - PRUNE_MARGIN_M }
 
     /** [skips] plus [skip], dropping every skip that ends after it starts (the rider came back and rewrote
      *  that part of the route) — keeps the list ascending and non-overlapping. */

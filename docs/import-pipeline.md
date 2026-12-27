@@ -84,6 +84,12 @@ cancels it). It scans `/sdcard/FitFiles` (`.fit`) and `/sdcard/KGhost` (`.fit`/`
 `onlyNew = true` it keeps only files `lastModified > lastScanEpoch`. Progress is emitted as
 `SCANNING → PARSING → DONE` with running `imported · duplicates(skipped) · not-valid(failed)` counts.
 
+FITs written for a **Ride Replay** session are left out of the scan, rebuild included. While recording,
+three consecutive samples on Ride Replay's `grade` stream within the first ~500 m mark the ride as a replay:
+it is raced but not stored, and the one FIT that appears within a minute of its end (and before the next ride
+starts) goes into `tracks/replay-fits.json`
+(`ReplayFits`). It is matched by file name, not time, because a replay can move the Karoo's clock.
+
 The **invariant** `imported + skippedDuplicates + failed == total` holds for every outcome, where
 `total = work.size` is the ledger-filtered list (§4). Each work item contributes exactly one unit: a
 decode/decimate result is either `Failed` (null decode, `<2` decimated points, or a thrown exception) or

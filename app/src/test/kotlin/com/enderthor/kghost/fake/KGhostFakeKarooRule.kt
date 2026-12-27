@@ -87,6 +87,7 @@ class KGhostFakeKarooRule(val karoo: FakeKarooRule) : ExternalResource() {
     inner class Ride(
         private val latLng: (distanceM: Double) -> Pair<Double, Double>,
         private val speedMs: Double,
+        private val headingDeg: (distanceM: Double) -> Double? = { 0.0 },
     ) {
         var distanceM = 0.0
             private set
@@ -105,7 +106,7 @@ class KGhostFakeKarooRule(val karoo: FakeKarooRule) : ExternalResource() {
             system.setDataPoint(DataPoint(DataType.Type.ELAPSED_TIME, mapOf(DataType.Field.ELAPSED_TIME to elapsedMs)))
             system.setDataPoint(DataPoint(DataType.Type.SPEED, mapOf(DataType.Field.SPEED to speedMs)))
             val (lat, lng) = latLng(distanceM)
-            system.setLocation(lat, lng, orientation = 0.0)
+            system.setLocation(lat, lng, orientation = headingDeg(distanceM))
             repeat(10) {
                 RobolectricPump.advanceBy(100.milliseconds)
                 Thread.sleep(100)
