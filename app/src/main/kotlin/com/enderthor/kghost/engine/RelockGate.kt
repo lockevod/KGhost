@@ -8,6 +8,10 @@ package com.enderthor.kghost.engine
  * along the route the rider is treated as STILL OFF-ROUTE, at [confirmed].
  *
  * Progress is R's own, never the odometer's: that one freezes when riding with the recording paused.
+ *
+ * `neighbourLeg` = another piece of the route is clearly closer than the match. Usually he is on THAT one,
+ * riding it the other way, so progress there counts 1/[NEIGHBOUR_DIVISOR]. It is not refused outright: on an
+ * out-and-back drawn a few metres apart a GPS offset looks the same for kilometres of a genuine rejoin.
  */
 class RelockGate(
     private val windowBackM: Double,
@@ -53,32 +57,46 @@ class RelockGate(
         start(Double.NaN)
     }
 
-    /** R from the primary window or the bootstrap. Returns the metres advanced when this confirms a pending re-lock. */
-    fun onLine(r: Double, odoM: Double, monoMs: Long, routeLenM: Double): Double? {
-        if (startR.isNaN()) start(r)
+    /**
+     * R from the primary window or the bootstrap. Returns the R the stretch started at when this confirms a
+     * pending re-lock. A bootstrap on a neighbouring leg is pending too: nothing is [confirmed] until proven.
+     */
+    fun onLine(r: Double, odoM: Double, monoMs: Long, routeLenM: Double, neighbourLeg: Boolean = false): Double? {
+        if (startR.isNaN()) {
+            start(r)
+            pending = neighbourLeg
+        }
         // The step cap keeps a hop of the projection from counting as riding; never crediting more than the
         // net advance keeps jitter while stopped from adding up; the floor keeps it from leaving a debt.
-        val step = (r - lastR).coerceIn(-MAX_STEP_M, MAX_STEP_M)
+        val step = (r - lastR).coerceIn(-MAX_STEP_M, MAX_STEP_M) / if (neighbourLeg) NEIGHBOUR_DIVISOR else 1.0
         creditM = (creditM + step).coerceIn(0.0, (r - startR).coerceAtLeast(0.0))
         lastR = r
         // Near the end there may be no route left to earn the rest on (e.g. credit lost to a GPS gap).
-        val enough = creditM >= CONFIRM_M || pending && nearEnd(r, routeLenM)
+        // A neighbouring leg waits for the finish line itself: beside it, either road is the finish.
+        val enough = creditM >= CONFIRM_M || pending && routeLenM - r <= if (neighbourLeg) FINISH_M else CONFIRM_M
         val confirmsNow = pending && enough
         if (enough) {
             proven = true
             pending = false
         }
         if (!pending) confirmed = Position(r, odoM, monoMs)
-        return if (confirmsNow) creditM else null
+        return if (confirmsNow) startR else null
     }
 
-    /** R from the recovery. [isSkip] = [RouteSkips.skipOf] from [confirmed] found a junction shortcut. */
-    fun onRelock(r: Double, odoM: Double, monoMs: Long, routeLenM: Double, isSkip: Boolean): Verdict {
+    /**
+     * R from the recovery. [isSkip] = [RouteSkips.skipOf] from [confirmed] found a junction shortcut. A match on
+     * a neighbouring leg is never believed at once; null = not adopted, a shortcut there waits for a cleaner match.
+     */
+    fun onRelock(
+        r: Double, odoM: Double, monoMs: Long, routeLenM: Double, isSkip: Boolean, neighbourLeg: Boolean = false,
+    ): Verdict? {
+        if (neighbourLeg && isSkip) return null
         val c = confirmed
         val verdict = when {
+            neighbourLeg -> Verdict.PENDING
             c == null || !proven -> Verdict.UNPROVEN_BASE
             isSkip -> Verdict.SKIP
-            nearEnd(r, routeLenM) -> Verdict.NEAR_END
+            routeLenM - r <= CONFIRM_M -> Verdict.NEAR_END
             r - c.r in -windowBackM..(odoM - c.odoM).coerceIn(0.0, windowFwdMaxM) + windowFwdM -> Verdict.WINDOW
             else -> Verdict.PENDING
         }
@@ -87,8 +105,6 @@ class RelockGate(
         if (!pending) confirmed = Position(r, odoM, monoMs)
         return verdict
     }
-
-    private fun nearEnd(r: Double, routeLenM: Double) = routeLenM - r <= CONFIRM_M
 
     private fun start(r: Double) {
         startR = r
@@ -102,5 +118,11 @@ class RelockGate(
 
         /** Per 1 Hz tick: above any riding speed (108 km/h), below a hop to a neighbouring leg. */
         const val MAX_STEP_M = 30.0
+
+        /** Hairpin legs are short; a leg still matching after 450 m is the rider's own. */
+        const val NEIGHBOUR_DIVISOR = 3.0
+
+        /** Above one tick of riding, so the line is not stepped over. */
+        const val FINISH_M = 30.0
     }
 }

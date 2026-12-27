@@ -348,8 +348,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         // second pass even a few hundred m away is refused; residual worst-case icon error is bounded by SPAN.
         private const val ROUTE_AMBIGUITY_GAP_M = 75.0
         private const val ROUTE_AMBIGUITY_SPAN_M = 200.0
-        // GPS noise allowance before another piece of the route counts as closer than the matched one. Replayed
-        // on 1100 km of real roads ridden backwards: false confirmations 126 -> 31, genuine rejoins unchanged.
+        // GPS noise allowance before another piece of the route counts as closer than the matched one.
         private const val RELOCK_PERP_MARGIN_M = 8.0
         // Finish-freeze corroboration: the rider's ODOMETER must be within this of the route length before a
         // near-end R can freeze the gap — blocks a spurious near-end R lock from finish-freezing mid-route
@@ -3034,8 +3033,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             ) {
                                 val base = lastGoodRouteDistM
                                 val baseOdo = distMAtLastGoodM
-                                // Riding the route's own road backwards, a neighbouring leg (hairpin) points his way. A
-                                // re-lock may neither start nor earn its proof there.
+                                // Riding the route's own road backwards, a neighbouring leg (hairpin) points his way: a
+                                // match there is never believed at once and must advance further (RelockGate).
                                 fun onNeighbourLeg(match: Projection) =
                                     rm.path.hasCloserRoad(LatLng(gLat, gLng), match.perpDistM, RELOCK_PERP_MARGIN_M)
                                 val onLine = if (base != null && baseOdo != null) {
@@ -3052,33 +3051,39 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     if (gHdg.isFinite()) {
                                         rm.path.nearestProjectionByHeadingInWindowOrNull(
                                             LatLng(gLat, gLng), gHdg, base, ROUTE_PROJ_BACK_M, fwd, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
-                                        )?.takeUnless { relockGate.pending && onNeighbourLeg(it) }?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
+                                        )?.takeIf { it.distanceAlongM.isFinite() && it.distanceAlongM <= routeLenM }
                                     } else {
                                         rm.path.nearestProjectionInWindowOrNull(LatLng(gLat, gLng), base, ROUTE_PROJ_BACK_M, fwd)
-                                            ?.takeIf { it.perpDistM <= ROUTE_PROJ_MAX_PERP_M }
-                                            ?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
+                                            // On a long straight the foot point can lie far outside the window.
+                                            ?.takeIf {
+                                                it.perpDistM <= ROUTE_PROJ_MAX_PERP_M && it.distanceAlongM <= routeLenM &&
+                                                    it.distanceAlongM in base - ROUTE_PROJ_BACK_M..base + fwd
+                                            }
                                     }
                                 } else if (base == null && gHdg.isFinite()) {
                                     // Bootstrap: HEADING-gated global so a closed loop (start point == finish point)
                                     // can't coin-flip R onto the end.
                                     rm.path.nearestProjectionByHeadingInWindowOrNull(
                                         LatLng(gLat, gLng), gHdg, 0.0, 0.0, routeLenM, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
-                                    )?.distanceAlongM
+                                    )
                                 } else if (base == null) {
                                     // Bootstrap with no heading yet (GPS pre-lock): perp-gated global. Accepts the rare
                                     // loop start==end coin-flip (heading refines it next tick) — better than hiding the
                                     // marker for the first seconds of every ride.
                                     rm.path.nearestProjection(LatLng(gLat, gLng))
-                                        .let { if (it.perpDistM <= ROUTE_PROJ_MAX_PERP_M) it.distanceAlongM else null }
+                                        .takeIf { it.perpDistM <= ROUTE_PROJ_MAX_PERP_M }
                                 } else {
                                     null
                                 }
                                 if (onLine != null) {
                                     emptyWindowTicks = 0
-                                    lastGoodRouteDistM = onLine
+                                    val r = onLine.distanceAlongM
+                                    lastGoodRouteDistM = r
                                     distMAtLastGoodM = distM
-                                    relockGate.onLine(onLine, distM, SystemClock.elapsedRealtime(), routeLenM)?.let { advancedM ->
-                                        Timber.i("KVP relock confirmed: R=${"%.0f".format(onLine)} after ${"%.0f".format(advancedM)}m")
+                                    val neighbour = (base == null || relockGate.pending) && onNeighbourLeg(onLine)
+                                    relockGate.onLine(r, distM, SystemClock.elapsedRealtime(), routeLenM, neighbour)?.let { fromR ->
+                                        routeSkipsM = RouteSkips.prune(routeSkipsM, r, fromR)
+                                        Timber.i("KVP relock confirmed: R=${"%.0f".format(r)} after ${"%.0f".format(r - fromR)}m skips=${routeSkipsM.size}")
                                     }
                                 } else if (base != null && gHdg.isFinite()) {
                                     // Recovery: after RECOVER_EMPTY_TICKS moving ticks off the window (a shortcut that
@@ -3094,7 +3099,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                         rm.path.nearestProjectionByHeadingUnambiguousOrNull(
                                             LatLng(gLat, gLng), gHdg, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
                                             ROUTE_AMBIGUITY_GAP_M, ROUTE_AMBIGUITY_SPAN_M,
-                                        )?.takeUnless { onNeighbourLeg(it) }?.let {
+                                        )?.let {
                                             val newR = it.distanceAlongM
                                             val nowMs = SystemClock.elapsedRealtime()
                                             val from = relockGate.confirmed
@@ -3104,7 +3109,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                                 )
                                                 RouteSkips.skipOf(c.r, newR, distM - c.odoM, endsApartM, (nowMs - c.monoMs) / 1000.0)
                                             }
-                                            val verdict = relockGate.onRelock(newR, distM, nowMs, routeLenM, isSkip = skip != null)
+                                            val verdict = relockGate.onRelock(
+                                                newR, distM, nowMs, routeLenM, isSkip = skip != null, neighbourLeg = onNeighbourLeg(it),
+                                            ) ?: return@let
                                             Timber.i("KVP relock: R ${"%.0f".format(from?.r ?: base)}→${"%.0f".format(newR)} $verdict")
                                             if (skip != null) {
                                                 routeSkipsM = RouteSkips.add(routeSkipsM, skip)

@@ -116,6 +116,15 @@ class RouteSkipsTest {
         assertEquals(skips, RouteSkips.prune(skips, 20000.0))
     }
 
+    @Test fun `a stretch believed only at its end still drops the skip it rode into`() {
+        // Codex: skip 1000..2000, held re-lock at 1800 confirmed at 1950, already past the jitter margin.
+        val skips = listOf(1000.0 to 2000.0)
+        assertEquals(skips, RouteSkips.prune(skips, 1950.0))
+        assertEquals(emptyList<Pair<Double, Double>>(), RouteSkips.prune(skips, 1950.0, fromR = 1800.0))
+        assertEquals("rejoined at its end: still skipped", skips, RouteSkips.prune(skips, 2010.0, fromR = 1860.0))
+        assertEquals("rode up to its start only", skips, RouteSkips.prune(skips, 990.0, fromR = 840.0))
+    }
+
     @Test fun `a ghost ahead ignores skips even in rejoin jitter`() {
         // Codex re-review: skip 1000..2000 (5 m/s → 200..400 s), rider jitters 2000 → 1990, ghost 1 s ahead.
         val skips = listOf(200.0 to 400.0)

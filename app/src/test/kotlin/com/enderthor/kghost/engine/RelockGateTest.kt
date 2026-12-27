@@ -27,6 +27,8 @@ class RelockGateTest {
 
     private fun relock(r: Double, isSkip: Boolean = false) = gate.onRelock(r, odo, 0L, len, isSkip)
 
+    private fun relockNeighbour(r: Double) = gate.onRelock(r, odo, 0L, len, isSkip = false, neighbourLeg = true)
+
     /** Rode the line up to [r]: a proven position. */
     private fun provenAt(r: Double) {
         gate.onLine(r - 200.0, odo, 0L, len)
@@ -160,6 +162,46 @@ class RelockGateTest {
         assertEquals(Verdict.WINDOW, relock(5300.0))
     }
 
+    @Test fun `a neighbouring leg is confirmed too, after three times the distance`() {
+        // An out-and-back drawn 15 m apart, GPS off towards the other direction: refusing would never end.
+        provenAt(1000.0)
+        assertEquals(Verdict.PENDING, relockNeighbour(5000.0))
+        var at = 5000.0
+        while (at < 5445.0) { at += 5.0; assertNull(gate.onLine(at, odo, 0L, len, neighbourLeg = true)) }
+        assertEquals("where the stretch began", 5000.0, listOf(5450.0, 5455.0).firstNotNullOf { gate.onLine(it, odo, 0L, len, neighbourLeg = true) }, 0.0)
+        assertFalse(gate.pending)
+    }
+
+    @Test fun `a neighbouring leg is never believed at once`() {
+        provenAt(5000.0)
+        assertNull("shortcut", gate.onRelock(7000.0, odo, 0L, len, isSkip = true, neighbourLeg = true))
+        assertFalse("not adopted: nothing changes", gate.pending)
+        assertEquals("near the end", Verdict.PENDING, relockNeighbour(len - 100.0))
+        assertEquals("beside the confirmed position", Verdict.PENDING, relockNeighbour(5010.0))
+        relockNeighbour(len - 200.0)
+        gate.onLine(len - 100.0, odo, 0L, len, neighbourLeg = true)
+        assertTrue("nor on reaching the end band", gate.pending)
+    }
+
+    @Test fun `a neighbouring leg with no route left to prove it is believed at the finish line`() {
+        // Codex: rejoin 300 m before the end earns 100 m at most; the finish would never be seen.
+        provenAt(9000.0)
+        relockNeighbour(len - 300.0)
+        var at = len - 300.0
+        while (at < len - 35.0) { at += 5.0; assertNull(gate.onLine(at, odo, 0L, len, neighbourLeg = true)) }
+        assertEquals(len - 300.0, gate.onLine(len - 30.0, odo, 0L, len, neighbourLeg = true)!!, 0.0)
+        assertEquals(len - 30.0, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `a first position on a neighbouring leg shows nothing until proven`() {
+        gate.onLine(338.0, odo, 0L, len, neighbourLeg = true)
+        assertTrue(gate.pending)
+        assertNull(gate.confirmed)
+        assertEquals(Verdict.PENDING, relockNeighbour(500.0))
+        assertEquals("a clean match replaces it at once", Verdict.UNPROVEN_BASE, relock(200.0))
+        assertEquals(200.0, gate.confirmed!!.r, 0.0)
+    }
+
     @Test fun `an accepted re-lock keeps the proof`() {
         provenAt(11242.0)
         relock(13402.0, isSkip = true)
@@ -172,7 +214,8 @@ class RelockGateTest {
         gate.reset()
         assertFalse(gate.pending)
         assertNull(gate.confirmed)
-        assertNull("credit does not outlive the reset", gate.onLine(100.0, 0.0, 0L, len))
+        gate.onLine(10000.0, 0.0, 0L, len) // far past the old stretch: leftover start and credit would prove it
+        gate.onLine(10005.0, 0.0, 0L, len)
         assertEquals("a fresh position is unproven again", Verdict.UNPROVEN_BASE, relock(9000.0))
     }
 }

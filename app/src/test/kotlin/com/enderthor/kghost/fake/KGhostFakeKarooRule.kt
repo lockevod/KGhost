@@ -87,7 +87,7 @@ class KGhostFakeKarooRule(val karoo: FakeKarooRule) : ExternalResource() {
     inner class Ride(
         private val latLng: (distanceM: Double) -> Pair<Double, Double>,
         private val speedMs: Double,
-        private val headingDeg: (distanceM: Double) -> Double = { 0.0 },
+        private val headingDeg: (distanceM: Double) -> Double? = { 0.0 },
     ) {
         var distanceM = 0.0
             private set
