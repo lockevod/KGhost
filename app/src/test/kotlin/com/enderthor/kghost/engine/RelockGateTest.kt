@@ -144,13 +144,35 @@ class RelockGateTest {
         assertTrue(gate.confirmed!!.r < len / 2)
     }
 
+    @Test fun `the confirmed position carries its own odometer and clock`() {
+        gate.onLine(100.0, 7.0, 70L, len)
+        assertEquals(RelockGate.Position(100.0, 7.0, 70L), gate.confirmed)
+        gate.onRelock(5000.0, 9.0, 90L, len, isSkip = false) // unproven base: accepted
+        assertEquals(RelockGate.Position(5000.0, 9.0, 90L), gate.confirmed)
+    }
+
+    @Test fun `the window is capped and does not shrink when the odometer snaps back`() {
+        provenAt(5000.0)
+        odo += 5000.0
+        assertEquals(Verdict.PENDING, relock(5701.0))
+        assertEquals(Verdict.PENDING, relock(4879.0))
+        odo -= 5100.0
+        assertEquals(Verdict.WINDOW, relock(5300.0))
+    }
+
+    @Test fun `an accepted re-lock keeps the proof`() {
+        provenAt(11242.0)
+        relock(13402.0, isSkip = true)
+        assertEquals(Verdict.PENDING, relock(5000.0))
+    }
+
     @Test fun `reset forgets everything`() {
         provenAt(16149.0)
         relock(3899.0)
         gate.reset()
         assertFalse(gate.pending)
         assertNull(gate.confirmed)
-        gate.onLine(100.0, 0.0, 0L, len)
+        assertNull("credit does not outlive the reset", gate.onLine(100.0, 0.0, 0L, len))
         assertEquals("a fresh position is unproven again", Verdict.UNPROVEN_BASE, relock(9000.0))
     }
 }

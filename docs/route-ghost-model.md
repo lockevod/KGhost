@@ -93,7 +93,8 @@ position, odometer movement, distance from the line and heading. Recovery after 
 an unambiguous route position. Ambiguous recovery retains the last reliable marker position;
 it does not change the integrated time lead. A recovered position far from where the rider left the
 route must also advance 150 m along it before it is believed (`RelockGate`); until then the rider counts
-as still off-route. Junction shortcuts and the last 150 m are believed at once. No position is drawn before a reliable marker exists.
+as still off-route. A match is also refused when another piece of the route is clearly
+closer (the rider is on that one, going the other way). Junction shortcuts and the last 150 m are believed at once. No position is drawn before a reliable marker exists.
 
 The chase marker uses `curve.timeAt(riderRoutePosition) - leadSeconds`. An ahead rider sees the ghost
 trailing; a behind rider sees it further along the route. The displayed distance behind also uses

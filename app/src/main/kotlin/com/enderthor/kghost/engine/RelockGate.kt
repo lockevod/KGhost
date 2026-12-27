@@ -76,7 +76,7 @@ class RelockGate(
     fun onRelock(r: Double, odoM: Double, monoMs: Long, routeLenM: Double, isSkip: Boolean): Verdict {
         val c = confirmed
         val verdict = when {
-            c == null || !proven && !pending -> Verdict.UNPROVEN_BASE
+            c == null || !proven -> Verdict.UNPROVEN_BASE
             isSkip -> Verdict.SKIP
             nearEnd(r, routeLenM) -> Verdict.NEAR_END
             r - c.r in -windowBackM..(odoM - c.odoM).coerceIn(0.0, windowFwdMaxM) + windowFwdM -> Verdict.WINDOW

@@ -28,7 +28,7 @@ Needs All files access: grant it in the KGhost app so it can find your past ride
   `/sdcard/KGhost/`, turning them into ghosts to race.
 - **Ghost on the map** — during a route race, the ghost is drawn as a marker on the Karoo map so you
   can see it pull ahead (when you're behind, it runs up the road for you to chase) or trail behind you.
-  If you leave the route, the marker **holds its last position** and snaps to where you rejoin rather
+  If you leave the route, the marker **holds its last position** and, once you are clearly back on it, snaps to where you rejoin rather
   than guessing; on a second lap of a loop it's simply hidden (the gap number keeps racing). The marker
   icon (ghost / cyclist / arrow / dot) is selectable; its size is automatic (it follows the map zoom),
   and it glides smoothly rather than hopping once per second.
@@ -172,7 +172,7 @@ construction and **can never teleport the gap**:
   from wherever you'd got to, it doesn't reset to zero.
 
 The only thing tied to the loaded route is the **map marker** (see *Ghost on the map* above): if you
-leave the route it holds its last spot and snaps to where you rejoin, and on a second lap it hides. The
+leave the route it holds its last spot until you are clearly back on it, and on a second lap it hides. The
 number keeps racing throughout.
 
 ## Settings

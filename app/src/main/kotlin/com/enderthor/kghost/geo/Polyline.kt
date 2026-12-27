@@ -323,7 +323,7 @@ class PolylinePath(val points: List<LatLng>) {
             val bx = (b.lng - a.lng) * mPerDegLng; val by = (b.lat - a.lat) * mPerDegLat
             val px = (p.lng - a.lng) * mPerDegLng; val py = (p.lat - a.lat) * mPerDegLat
             val segLen2 = bx * bx + by * by
-            val t = if (segLen2 == 0.0) 0.0 else ((px * bx + py * by) / segLen2).coerceIn(0.0, 1.0)
+            val t = if (segLen2 == 0.0) 0.0 else clipToWindow((px * bx + py * by) / segLen2, i, windowLoM, windowHiM)
             val fx = t * bx; val fy = t * by
             val perp = sqrt((px - fx) * (px - fx) + (py - fy) * (py - fy))
             if (perp <= maxPerpM && (best == null || perp < best.perpDistM)) {
@@ -398,6 +398,22 @@ class PolylinePath(val points: List<LatLng>) {
         if (wrapGap > maxGap) maxGap = wrapGap
         if (wrapGap > gapMarginM) bigGaps++
         return if (bigGaps >= 2 || (totalM - maxGap) > spanCapM) null else b0
+    }
+
+    /**
+     * True when another piece of the route, in ANY direction, is clearly closer to [p] than a match [perpM]
+     * away: the rider is on THAT road, riding it the other way, and the match is a neighbouring leg.
+     */
+    fun hasCloserRoad(p: LatLng, perpM: Double, marginM: Double): Boolean = perpM > nearestProjection(p).perpDistM + marginM
+
+    /**
+     * Fraction [t] along segment [i], kept on the segment AND inside the window: on a long straight that only
+     * overlaps the window, the free foot point can lie hundreds of metres outside it.
+     */
+    private fun clipToWindow(t: Double, i: Int, windowLoM: Double, windowHiM: Double): Double {
+        val lenM = cumulativeM[i + 1] - cumulativeM[i]
+        if (lenM <= 0.0) return 0.0
+        return t.coerceIn(((windowLoM - cumulativeM[i]) / lenM).coerceIn(0.0, 1.0), ((windowHiM - cumulativeM[i]) / lenM).coerceIn(0.0, 1.0))
     }
 
     private fun nearestProjectionInRange(p: LatLng, windowLoM: Double, windowHiM: Double): Projection {

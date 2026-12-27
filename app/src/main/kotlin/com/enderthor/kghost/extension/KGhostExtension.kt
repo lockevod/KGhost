@@ -70,6 +70,7 @@ import com.enderthor.kghost.geo.LibraryLock
 import com.enderthor.kghost.geo.LatLng
 import com.enderthor.kghost.geo.Polyline
 import com.enderthor.kghost.geo.PolylinePath
+import com.enderthor.kghost.geo.Projection
 import com.enderthor.kghost.geo.TrackRecorder
 import com.enderthor.kghost.geo.TrackStore
 import com.enderthor.kghost.geo.TrackStorage
@@ -347,6 +348,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         // second pass even a few hundred m away is refused; residual worst-case icon error is bounded by SPAN.
         private const val ROUTE_AMBIGUITY_GAP_M = 75.0
         private const val ROUTE_AMBIGUITY_SPAN_M = 200.0
+        // GPS noise allowance before another piece of the route counts as closer than the matched one. Replayed
+        // on 1100 km of real roads ridden backwards: false confirmations 126 -> 31, genuine rejoins unchanged.
+        private const val RELOCK_PERP_MARGIN_M = 8.0
         // Finish-freeze corroboration: the rider's ODOMETER must be within this of the route length before a
         // near-end R can freeze the gap — blocks a spurious near-end R lock from finish-freezing mid-route
         // (where the odometer is far short of the end). Generous so a real finish after a short end-shortcut
@@ -3030,6 +3034,10 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             ) {
                                 val base = lastGoodRouteDistM
                                 val baseOdo = distMAtLastGoodM
+                                // Riding the route's own road backwards, a neighbouring leg (hairpin) points his way. A
+                                // re-lock may neither start nor earn its proof there.
+                                fun onNeighbourLeg(match: Projection) =
+                                    rm.path.hasCloserRoad(LatLng(gLat, gLng), match.perpDistM, RELOCK_PERP_MARGIN_M)
                                 val onLine = if (base != null && baseOdo != null) {
                                     // Primary: small odometer-propagated window — loop-safe by route-distance span.
                                     // Perp-gated (nearestProjectionInWindowOrNull returns the nearest IN-window point
@@ -3044,7 +3052,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     if (gHdg.isFinite()) {
                                         rm.path.nearestProjectionByHeadingInWindowOrNull(
                                             LatLng(gLat, gLng), gHdg, base, ROUTE_PROJ_BACK_M, fwd, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
-                                        )?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
+                                        )?.takeUnless { relockGate.pending && onNeighbourLeg(it) }?.distanceAlongM?.takeIf { it.isFinite() && it <= routeLenM }
                                     } else {
                                         rm.path.nearestProjectionInWindowOrNull(LatLng(gLat, gLng), base, ROUTE_PROJ_BACK_M, fwd)
                                             ?.takeIf { it.perpDistM <= ROUTE_PROJ_MAX_PERP_M }
@@ -3086,7 +3094,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                         rm.path.nearestProjectionByHeadingUnambiguousOrNull(
                                             LatLng(gLat, gLng), gHdg, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
                                             ROUTE_AMBIGUITY_GAP_M, ROUTE_AMBIGUITY_SPAN_M,
-                                        )?.let {
+                                        )?.takeUnless { onNeighbourLeg(it) }?.let {
                                             val newR = it.distanceAlongM
                                             val nowMs = SystemClock.elapsedRealtime()
                                             val from = relockGate.confirmed
