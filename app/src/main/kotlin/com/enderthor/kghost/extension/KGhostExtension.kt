@@ -12,6 +12,7 @@ import com.enderthor.kghost.datatype.GapStreamDataType
 import com.enderthor.kghost.engine.CadenceProbe
 import com.enderthor.kghost.engine.CoastQuality
 import com.enderthor.kghost.engine.CoastingEstimator
+import com.enderthor.kghost.engine.RelockGate
 import com.enderthor.kghost.engine.RouteSkips
 import com.enderthor.kghost.engine.RaceComparator
 import com.enderthor.kghost.engine.RouteGapPublication
@@ -607,7 +608,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
     // The rider's last TRUSTWORTHY route distance (the monotone rail) + the odometer captured with it.
     @Volatile private var lastGoodRouteDistM: Double? = null
     @Volatile private var distMAtLastGoodM: Double? = null
-    @Volatile private var monoAtLastGoodMs: Long? = null // SystemClock.elapsedRealtime() captured with it
+    // Whether that position is believed yet; everything but the projection window reads R through it.
+    private val relockGate = RelockGate(ROUTE_PROJ_BACK_M, ROUTE_PROJ_FWD_M, ROUTE_PROJ_FWD_MAX_M)
     // Route spans (from, to) the rider skipped at a twice-passed junction — marker-only, see RouteSkips.
     @Volatile private var routeSkipsM: List<Pair<Double, Double>> = emptyList()
     // The ONE "GPS lost" episode for both modes (one alert per loss, re-armed on recovery) — see GpsHealth.
@@ -718,7 +720,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         emptyWindowTicks = 0
         lastGoodRouteDistM = null
         distMAtLastGoodM = null
-        monoAtLastGoodMs = null
+        relockGate.reset()
         routeSkipsM = emptyList()
         gpsHealth.reset()
         // The previous ride's fix must not survive into the next one (field log: a new ride opened with a
@@ -2321,7 +2323,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
         var cachedTargetMs: Double? = null
 
         // ② route-mode per-tick state. The per-ride/route ANCHOR (projectorRoute/Polyline, race.moveStartS,
-        // vpFirstMoveElapsedS, emptyWindowTicks, lastGoodRouteDistM, distMAtLastGoodM, gpsAlertFired,
+        // vpFirstMoveElapsedS, emptyWindowTicks, lastGoodRouteDistM, distMAtLastGoodM, relockGate, gpsAlertFired,
         // wasMoving, prevSegStartM, crossedFinish, the integrator + checkpoint fields) lives in INSTANCE FIELDS
         // (declared above) so it SURVIVES a mid-ride host reconnect that cancels+relaunches this tick. It is
         // reset by resetRideAnchor() at a genuine ride end; a genuine route change resets only the route-
@@ -2807,7 +2809,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                             projectorPolyline = null
                             lastGoodRouteDistM = null
                             distMAtLastGoodM = null
-                            monoAtLastGoodMs = null
+                            relockGate.reset()
                             routeSkipsM = emptyList()
                             emptyWindowTicks = 0
                             prevSegStartM = null
@@ -2829,7 +2831,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                 // On the FIRST load these are all already null/fresh, so this is a normal cold start.
                                 lastGoodRouteDistM = null // the held rider route position that anchors the marker
                                 distMAtLastGoodM = null
-                                monoAtLastGoodMs = null
+                                relockGate.reset()
                                 routeSkipsM = emptyList()
                                 emptyWindowTicks = 0
                                 prevSegStartM = null
@@ -3067,7 +3069,9 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     emptyWindowTicks = 0
                                     lastGoodRouteDistM = onLine
                                     distMAtLastGoodM = distM
-                                    monoAtLastGoodMs = SystemClock.elapsedRealtime()
+                                    relockGate.onLine(onLine, distM, SystemClock.elapsedRealtime())?.let { advancedM ->
+                                        Timber.i("KVP relock confirmed: R=${"%.0f".format(onLine)} after ${"%.0f".format(advancedM)}m")
+                                    }
                                 } else if (base != null && gHdg.isFinite()) {
                                     // Recovery: after RECOVER_EMPTY_TICKS moving ticks off the window (a shortcut that
                                     // rejoined far ahead), a GLOBAL perp+heading re-acquire that adopts a new R ONLY when
@@ -3083,37 +3087,41 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                             LatLng(gLat, gLng), gHdg, ROUTE_PROJ_MAX_PERP_M, ROUTE_HEADING_TOL_DEG,
                                             ROUTE_AMBIGUITY_GAP_M, ROUTE_AMBIGUITY_SPAN_M,
                                         )?.let {
-                                            val baseMono = monoAtLastGoodMs
-                                            if (baseOdo != null && baseMono != null) {
+                                            val newR = it.distanceAlongM
+                                            val nowMs = SystemClock.elapsedRealtime()
+                                            val from = relockGate.confirmed
+                                            val skip = from?.let { c ->
                                                 val endsApartM = Polyline.haversineM(
-                                                    rm.path.sampleAt(base).location, rm.path.sampleAt(it.distanceAlongM).location,
+                                                    rm.path.sampleAt(c.r).location, rm.path.sampleAt(newR).location,
                                                 )
-                                                val sinceBaseS = (SystemClock.elapsedRealtime() - baseMono) / 1000.0
-                                                RouteSkips.skipOf(base, it.distanceAlongM, distM - baseOdo, endsApartM, sinceBaseS)?.let { skip ->
-                                                    routeSkipsM = RouteSkips.add(routeSkipsM, skip)
-                                                    Timber.i(
-                                                        "KVP route skip: R ${"%.0f".format(skip.first)}→${"%.0f".format(skip.second)} " +
-                                                            "after ${"%.0f".format(distM - baseOdo)}m ridden (marker crosses it, number unaffected)",
-                                                    )
-                                                }
+                                                RouteSkips.skipOf(c.r, newR, distM - c.odoM, endsApartM, (nowMs - c.monoMs) / 1000.0)
                                             }
-                                            lastGoodRouteDistM = it.distanceAlongM
+                                            val verdict = relockGate.onRelock(newR, distM, nowMs, routeLenM, isSkip = skip != null)
+                                            Timber.i("KVP relock: R ${"%.0f".format(from?.r ?: base)}→${"%.0f".format(newR)} $verdict")
+                                            if (skip != null) {
+                                                routeSkipsM = RouteSkips.add(routeSkipsM, skip)
+                                                Timber.i(
+                                                    "KVP route skip: R ${"%.0f".format(skip.first)}→${"%.0f".format(skip.second)} " +
+                                                        "after ${"%.0f".format(distM - (from?.odoM ?: distM))}m ridden (marker crosses it, number unaffected)",
+                                                )
+                                            }
+                                            lastGoodRouteDistM = newR
                                             distMAtLastGoodM = distM
-                                            monoAtLastGoodMs = SystemClock.elapsedRealtime()
                                             emptyWindowTicks = 0
                                         }
                                     }
                                 }
                             }
                         }
-                        val riderR = lastGoodRouteDistM
+                        // A re-lock not believed yet = still off-route: R stays where the rider left the line.
+                        val riderR = relockGate.confirmed?.r
                         if (riderR != null && routeSkipsM.isNotEmpty()) routeSkipsM = RouteSkips.prune(routeSkipsM, riderR)
                         // R is RELIABLE when the primary window is locked or within the brief off-window grace
                         // (emptyWindowTicks < threshold). Once off-window past the threshold with no unambiguous
                         // recovery, R is a stale hold → the marker HIDES and the finish-freeze won't trip (the
                         // teleport-proof number carries). A GPS loss on-route holds emptyWindowTicks (the R block
                         // is skipped on a stale fix), so a dropout keeps the marker, only a real off-route hides it.
-                        val markerReliable = emptyWindowTicks < RECOVER_EMPTY_TICKS
+                        val markerReliable = emptyWindowTicks < RECOVER_EMPTY_TICKS && !relockGate.pending
                         // Ghost's ROUTE position (drives the marker AND the behind-distance): the route distance
                         // whose historical time is `rg.timeAt(R) − gapTimeS` — AHEAD ⇒ it trails you on the route,
                         // BEHIND ⇒ it runs AHEAD to chase. rg saturates at routeLen (pin-at-finish).
@@ -3208,7 +3216,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                         "seg=${result.tag} cmp=$raceCmp verdictSeen=${race.historyVerdictSeen} " +
                                         "grade=${lastGradePct?.let { "%.1f".format(it) } ?: "--"} " +
                                         "cov=${"%.0f".format(100.0 * integ.matchedM / (integ.matchedM + integ.filledM).coerceAtLeast(1.0))}% " +
-                                        "riderR=${lastGoodRouteDistM?.let { "%.0f".format(it) } ?: "--"} " +
+                                        "riderR=${riderR?.let { "%.0f".format(it) } ?: "--"} " +
+                                        (if (relockGate.pending) "pendingR=${"%.0f".format(lastGoodRouteDistM)} " else "") +
                                         "elapsed=${"%.0f".format(elapsedS)} fresh=$fresh " +
                                         "rejoin=$lastRejoinActive " +
                                         "speed=${speedMs?.let { "%.1f".format(it) } ?: "null"} showMap=${cfg.showGhostOnMap}",

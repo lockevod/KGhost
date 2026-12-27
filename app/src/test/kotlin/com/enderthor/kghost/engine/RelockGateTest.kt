@@ -1,0 +1,147 @@
+package com.enderthor.kghost.engine
+
+import com.enderthor.kghost.engine.RelockGate.Verdict
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Route positions are from the 2026-12-27 field log unless a test says otherwise. */
+class RelockGateTest {
+    private val len = 23297.0
+    private val gate = RelockGate(windowBackM = 120.0, windowFwdM = 300.0, windowFwdMaxM = 400.0)
+    private var odo = 0.0
+
+    /** Rides [m] metres on the line from [from] in 5 m ticks; true when a pending re-lock got confirmed. */
+    private fun ride(from: Double, m: Double, odoMoves: Boolean = true): Boolean {
+        var confirmed = false
+        var done = 0.0
+        while (done < m) {
+            done += 5.0
+            if (odoMoves) odo += 5.0
+            if (gate.onLine(from + done, odo, 0L) != null) confirmed = true
+        }
+        return confirmed
+    }
+
+    private fun relock(r: Double, isSkip: Boolean = false) = gate.onRelock(r, odo, 0L, len, isSkip)
+
+    /** Rode the line up to [r]: a proven position. */
+    private fun provenAt(r: Double) {
+        gate.onLine(r - 200.0, odo, 0L)
+        ride(r - 200.0, 200.0)
+        assertEquals(r, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `10h16 - a hairpin ridden in reverse is held and never confirmed`() {
+        provenAt(16149.0)
+        odo += 2160.0
+        assertEquals(Verdict.PENDING, relock(3899.0))
+        assertFalse(ride(3899.0, 60.0))
+        assertTrue(gate.pending)
+        assertEquals("the rider is still where he left the route", 16149.0, gate.confirmed!!.r, 0.0)
+        // 10:23, the second bend: the credit starts over.
+        odo += 2800.0
+        assertEquals(Verdict.PENDING, relock(880.0))
+        assertFalse(ride(880.0, 145.0))
+    }
+
+    @Test fun `09h59 - back beside the last confirmed position is accepted at once`() {
+        provenAt(13100.0)
+        assertEquals(Verdict.PENDING, relock(11627.0))
+        ride(11627.0, 80.0)
+        assertEquals(Verdict.WINDOW, relock(13065.0))
+        assertFalse(gate.pending)
+        assertEquals(13065.0, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `the window grows with the metres ridden since the CONFIRMED position, not since the candidate`() {
+        provenAt(1000.0)
+        odo += 390.0
+        assertEquals(Verdict.PENDING, relock(5000.0))
+        odo += 10.0
+        gate.onLine(5010.0, odo, 0L)
+        assertEquals(1000.0, gate.confirmed!!.r, 0.0)
+        assertEquals(odo - 400.0, gate.confirmed!!.odoM, 0.0)
+        assertEquals(Verdict.PENDING, relock(1701.0)) // limit: 1000 + 400 + 300
+        assertEquals(Verdict.WINDOW, relock(1700.0))
+    }
+
+    @Test fun `08h24 - a wrong first lock at the route end is corrected at once`() {
+        gate.onLine(23289.0, odo, 0L)
+        gate.onLine(23297.0, odo, 0L)
+        assertEquals(Verdict.UNPROVEN_BASE, relock(51.0))
+        assertEquals(51.0, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `10h25 - a rejoin near the end is accepted, there is no room to prove it`() {
+        provenAt(16149.0)
+        assertEquals(Verdict.PENDING, relock(len - 151.0))
+        assertEquals(Verdict.NEAR_END, relock(len - 150.0))
+        assertEquals(len - 150.0, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `a junction shortcut is accepted at once`() {
+        provenAt(11242.0)
+        assertEquals(Verdict.SKIP, relock(13402.0, isSkip = true))
+        assertFalse(gate.pending)
+    }
+
+    @Test fun `a genuine far rejoin is confirmed after 150 m, then the next re-lock starts from it`() {
+        provenAt(2032.0)
+        odo += 900.0
+        assertEquals(Verdict.PENDING, relock(3701.0))
+        assertFalse(ride(3701.0, 145.0))
+        assertTrue(ride(3846.0, 5.0))
+        assertFalse(gate.pending)
+        assertEquals(3851.0, gate.confirmed!!.r, 0.0)
+        assertEquals(Verdict.PENDING, relock(9000.0))
+    }
+
+    @Test fun `riding with the odometer frozen still confirms`() {
+        // v1.3.0 user log: 2.1 km of route ridden while the recording was paused.
+        provenAt(21548.0 - 5000.0)
+        relock(5000.0)
+        assertTrue(ride(5000.0, 150.0, odoMoves = false))
+    }
+
+    @Test fun `GPS jitter while stopped neither confirms nor leaves a debt`() {
+        provenAt(13100.0)
+        relock(11627.0)
+        repeat(1500) { // 25 min
+            listOf(11640.0, 11653.0, 11613.0).forEach { assertNull(gate.onLine(it, odo, 0L)) }
+        }
+        repeat(1500) { listOf(11600.0, 11587.0, 11627.0).forEach { assertNull(gate.onLine(it, odo, 0L)) } }
+        assertNull("hours of jitter must not prepay a hop", gate.onLine(11900.0, odo, 0L))
+        gate.onLine(11627.0, odo, 0L)
+        assertTrue(gate.pending)
+        assertTrue("riding on must confirm within ~150 m", ride(11627.0, 200.0))
+    }
+
+    @Test fun `a hop of the projection is not progress`() {
+        provenAt(16149.0)
+        relock(4000.0)
+        assertNull(gate.onLine(4250.0, odo, 0L))
+        assertTrue(gate.pending)
+    }
+
+    @Test fun `a second lap has to be proven before the route start counts`() {
+        // Codex: one stray match at R=20 after the finish would latch the lap-2 hide for the rest of the ride.
+        provenAt(len - 5.0)
+        assertEquals(Verdict.PENDING, relock(20.0))
+        assertEquals(len - 5.0, gate.confirmed!!.r, 0.0)
+        assertTrue(ride(20.0, 150.0))
+        assertTrue(gate.confirmed!!.r < len / 2)
+    }
+
+    @Test fun `reset forgets everything`() {
+        provenAt(16149.0)
+        relock(3899.0)
+        gate.reset()
+        assertFalse(gate.pending)
+        assertNull(gate.confirmed)
+        gate.onLine(100.0, 0.0, 0L)
+        assertEquals("a fresh position is unproven again", Verdict.UNPROVEN_BASE, relock(9000.0))
+    }
+}
