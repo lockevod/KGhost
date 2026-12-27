@@ -20,7 +20,7 @@ class RelockGateTest {
         while (done < m) {
             done += 5.0
             if (odoMoves) odo += 5.0
-            if (gate.onLine(from + done, odo, 0L) != null) confirmed = true
+            if (gate.onLine(from + done, odo, 0L, len) != null) confirmed = true
         }
         return confirmed
     }
@@ -29,7 +29,7 @@ class RelockGateTest {
 
     /** Rode the line up to [r]: a proven position. */
     private fun provenAt(r: Double) {
-        gate.onLine(r - 200.0, odo, 0L)
+        gate.onLine(r - 200.0, odo, 0L, len)
         ride(r - 200.0, 200.0)
         assertEquals(r, gate.confirmed!!.r, 0.0)
     }
@@ -61,7 +61,7 @@ class RelockGateTest {
         odo += 390.0
         assertEquals(Verdict.PENDING, relock(5000.0))
         odo += 10.0
-        gate.onLine(5010.0, odo, 0L)
+        gate.onLine(5010.0, odo, 0L, len)
         assertEquals(1000.0, gate.confirmed!!.r, 0.0)
         assertEquals(odo - 400.0, gate.confirmed!!.odoM, 0.0)
         assertEquals(Verdict.PENDING, relock(1701.0)) // limit: 1000 + 400 + 300
@@ -69,8 +69,8 @@ class RelockGateTest {
     }
 
     @Test fun `08h24 - a wrong first lock at the route end is corrected at once`() {
-        gate.onLine(23289.0, odo, 0L)
-        gate.onLine(23297.0, odo, 0L)
+        gate.onLine(23289.0, odo, 0L, len)
+        gate.onLine(23297.0, odo, 0L, len)
         assertEquals(Verdict.UNPROVEN_BASE, relock(51.0))
         assertEquals(51.0, gate.confirmed!!.r, 0.0)
     }
@@ -80,6 +80,15 @@ class RelockGateTest {
         assertEquals(Verdict.PENDING, relock(len - 151.0))
         assertEquals(Verdict.NEAR_END, relock(len - 150.0))
         assertEquals(len - 150.0, gate.confirmed!!.r, 0.0)
+    }
+
+    @Test fun `a pending rejoin is released on reaching the end band even if a GPS gap ate its credit`() {
+        provenAt(16149.0)
+        assertEquals(Verdict.PENDING, relock(len - 200.0))
+        assertNull(gate.onLine(len - 151.0, odo, 0L, len))
+        gate.onLine(len - 100.0, odo, 0L, len)
+        assertFalse(gate.pending)
+        assertEquals(len - 100.0, gate.confirmed!!.r, 0.0)
     }
 
     @Test fun `a junction shortcut is accepted at once`() {
@@ -110,11 +119,11 @@ class RelockGateTest {
         provenAt(13100.0)
         relock(11627.0)
         repeat(1500) { // 25 min
-            listOf(11640.0, 11653.0, 11613.0).forEach { assertNull(gate.onLine(it, odo, 0L)) }
+            listOf(11640.0, 11653.0, 11613.0).forEach { assertNull(gate.onLine(it, odo, 0L, len)) }
         }
-        repeat(1500) { listOf(11600.0, 11587.0, 11627.0).forEach { assertNull(gate.onLine(it, odo, 0L)) } }
-        assertNull("hours of jitter must not prepay a hop", gate.onLine(11900.0, odo, 0L))
-        gate.onLine(11627.0, odo, 0L)
+        repeat(1500) { listOf(11600.0, 11587.0, 11627.0).forEach { assertNull(gate.onLine(it, odo, 0L, len)) } }
+        assertNull("hours of jitter must not prepay a hop", gate.onLine(11900.0, odo, 0L, len))
+        gate.onLine(11627.0, odo, 0L, len)
         assertTrue(gate.pending)
         assertTrue("riding on must confirm within ~150 m", ride(11627.0, 200.0))
     }
@@ -122,7 +131,7 @@ class RelockGateTest {
     @Test fun `a hop of the projection is not progress`() {
         provenAt(16149.0)
         relock(4000.0)
-        assertNull(gate.onLine(4250.0, odo, 0L))
+        assertNull(gate.onLine(4250.0, odo, 0L, len))
         assertTrue(gate.pending)
     }
 
@@ -141,7 +150,7 @@ class RelockGateTest {
         gate.reset()
         assertFalse(gate.pending)
         assertNull(gate.confirmed)
-        gate.onLine(100.0, 0.0, 0L)
+        gate.onLine(100.0, 0.0, 0L, len)
         assertEquals("a fresh position is unproven again", Verdict.UNPROVEN_BASE, relock(9000.0))
     }
 }

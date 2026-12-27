@@ -54,14 +54,15 @@ class RelockGate(
     }
 
     /** R from the primary window or the bootstrap. Returns the metres advanced when this confirms a pending re-lock. */
-    fun onLine(r: Double, odoM: Double, monoMs: Long): Double? {
+    fun onLine(r: Double, odoM: Double, monoMs: Long, routeLenM: Double): Double? {
         if (startR.isNaN()) start(r)
         // The step cap keeps a hop of the projection from counting as riding; never crediting more than the
         // net advance keeps jitter while stopped from adding up; the floor keeps it from leaving a debt.
         val step = (r - lastR).coerceIn(-MAX_STEP_M, MAX_STEP_M)
         creditM = (creditM + step).coerceIn(0.0, (r - startR).coerceAtLeast(0.0))
         lastR = r
-        val enough = creditM >= CONFIRM_M
+        // Near the end there may be no route left to earn the rest on (e.g. credit lost to a GPS gap).
+        val enough = creditM >= CONFIRM_M || pending && nearEnd(r, routeLenM)
         val confirmsNow = pending && enough
         if (enough) {
             proven = true
@@ -77,7 +78,7 @@ class RelockGate(
         val verdict = when {
             c == null || !proven && !pending -> Verdict.UNPROVEN_BASE
             isSkip -> Verdict.SKIP
-            routeLenM - r <= CONFIRM_M -> Verdict.NEAR_END
+            nearEnd(r, routeLenM) -> Verdict.NEAR_END
             r - c.r in -windowBackM..(odoM - c.odoM).coerceIn(0.0, windowFwdMaxM) + windowFwdM -> Verdict.WINDOW
             else -> Verdict.PENDING
         }
@@ -86,6 +87,8 @@ class RelockGate(
         if (!pending) confirmed = Position(r, odoM, monoMs)
         return verdict
     }
+
+    private fun nearEnd(r: Double, routeLenM: Double) = routeLenM - r <= CONFIRM_M
 
     private fun start(r: Double) {
         startR = r

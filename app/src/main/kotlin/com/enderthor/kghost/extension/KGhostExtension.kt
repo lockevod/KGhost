@@ -3069,7 +3069,7 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     emptyWindowTicks = 0
                                     lastGoodRouteDistM = onLine
                                     distMAtLastGoodM = distM
-                                    relockGate.onLine(onLine, distM, SystemClock.elapsedRealtime())?.let { advancedM ->
+                                    relockGate.onLine(onLine, distM, SystemClock.elapsedRealtime(), routeLenM)?.let { advancedM ->
                                         Timber.i("KVP relock confirmed: R=${"%.0f".format(onLine)} after ${"%.0f".format(advancedM)}m")
                                     }
                                 } else if (base != null && gHdg.isFinite()) {
