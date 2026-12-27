@@ -121,6 +121,7 @@ class RouteSkipsTest {
         val skips = listOf(1000.0 to 2000.0)
         assertEquals(skips, RouteSkips.prune(skips, 1950.0))
         assertEquals(emptyList<Pair<Double, Double>>(), RouteSkips.prune(skips, 1950.0, fromR = 1800.0))
+        assertEquals("began before it", emptyList<Pair<Double, Double>>(), RouteSkips.prune(skips, 1300.0, fromR = 900.0))
         assertEquals("rejoined at its end: still skipped", skips, RouteSkips.prune(skips, 2010.0, fromR = 1860.0))
         assertEquals("rode up to its start only", skips, RouteSkips.prune(skips, 990.0, fromR = 840.0))
     }

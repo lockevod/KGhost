@@ -160,6 +160,19 @@ class FalseRelockFakeKarooTest {
     }
 
     @Test
+    fun `the second lap of a short loop hides the one-lap ghost`() {
+        val route = listOf(at(0.0), at(125.0), at(125.0, 125.0), at(0.0, 125.0), at(0.0))
+        val path = PolylinePath(route)
+        val host = start(route)
+        val ride = ride { d -> path.sampleAt(d % path.totalM).location }
+        fun ghostVisible() = host.visibleSymbols().values.any { it is Symbol.Icon }
+        ride.until(18) { true.takeIf { ghostVisible() } }
+        while (ride.distanceM < 2 * path.totalM - 50.0) ride.step()
+        assertTrue("$log", log.any { "relock confirmed" in it })
+        assertTrue("ghost still on the map on lap 2: $log", !ghostVisible())
+    }
+
+    @Test
     fun `a skipped loop ridden after a held rejoin is no longer skipped`() {
         val route = listOf(
             at(0.0), at(400.0), at(400.0, 300.0), at(200.0, 300.0), at(200.0, 100.0), at(350.0, 100.0), at(400.0), at(3000.0),
@@ -167,7 +180,7 @@ class FalseRelockFakeKarooTest {
         val path = PolylinePath(route)
         start(route)
         // Straight on at the junction, 1 km further, then (far from the line) back to the loop's end:
-        // confirmed 150 m later, when he is already out of it.
+        // confirmed 200 m later, when he is already out of it.
         val loopFrom = 1200.0
         val ride = ride { d ->
             when {

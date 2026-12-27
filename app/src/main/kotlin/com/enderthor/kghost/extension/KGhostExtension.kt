@@ -3083,6 +3083,8 @@ class KGhostExtension : KarooExtension("kghost", BuildConfig.VERSION_NAME) {
                                     val neighbour = (base == null || relockGate.pending) && onNeighbourLeg(onLine)
                                     relockGate.onLine(r, distM, SystemClock.elapsedRealtime(), routeLenM, neighbour)?.let { fromR ->
                                         routeSkipsM = RouteSkips.prune(routeSkipsM, r, fromR)
+                                        // On a short loop the lap-2 re-lock is only believed past the half checked below.
+                                        if (crossedFinish && fromR < routeLenM * 0.5) lap2Started = true
                                         Timber.i("KVP relock confirmed: R=${"%.0f".format(r)} after ${"%.0f".format(r - fromR)}m skips=${routeSkipsM.size}")
                                     }
                                 } else if (base != null && gHdg.isFinite()) {

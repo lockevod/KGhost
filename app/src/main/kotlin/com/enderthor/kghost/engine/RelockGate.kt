@@ -73,10 +73,14 @@ class RelockGate(
         lastR = r
         // Near the end there may be no route left to earn the rest on (e.g. credit lost to a GPS gap).
         // A neighbouring leg waits for the finish line itself: beside it, either road is the finish.
-        val enough = creditM >= CONFIRM_M || pending && routeLenM - r <= if (neighbourLeg) FINISH_M else CONFIRM_M
+        val atEnd = routeLenM - r <= if (neighbourLeg) FINISH_M else CONFIRM_M
+        // A FIRST position that starts there may be the rider rolling to the start of an out-and-back: it takes a
+        // clean match, and even then it is not proven, so the real start corrects it at once.
+        val firstAtEnd = confirmed == null && startR >= routeLenM - CONFIRM_M
+        val enough = creditM >= CONFIRM_M || pending && atEnd && !(neighbourLeg && firstAtEnd)
         val confirmsNow = pending && enough
         if (enough) {
-            proven = true
+            proven = !firstAtEnd
             pending = false
         }
         if (!pending) confirmed = Position(r, odoM, monoMs)
@@ -113,13 +117,16 @@ class RelockGate(
     }
 
     companion object {
-        /** Longest false lock in 55 field re-locks: 79 m. */
-        const val CONFIRM_M = 150.0
+        /**
+         * Longest false lock in 55 field re-locks: 79 m. Recorded rides replayed backwards (~1100 km) gave 35
+         * false confirmations at 150 m, 23 at 200 and 12 at 300, each metre delaying a genuine far rejoin as much.
+         */
+        const val CONFIRM_M = 200.0
 
         /** Per 1 Hz tick: above any riding speed (108 km/h), below a hop to a neighbouring leg. */
         const val MAX_STEP_M = 30.0
 
-        /** Hairpin legs are short; a leg still matching after 450 m is the rider's own. */
+        /** Hairpin legs are short; a leg still matching after 3 x [CONFIRM_M] is the rider's own. */
         const val NEIGHBOUR_DIVISOR = 3.0
 
         /** Above one tick of riding, so the line is not stepped over. */

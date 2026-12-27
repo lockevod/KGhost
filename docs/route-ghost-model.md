@@ -92,10 +92,10 @@ The marker's rider position is a GPS projection onto the route, constrained by t
 position, odometer movement, distance from the line and heading. Recovery after a shortcut accepts
 an unambiguous route position. Ambiguous recovery retains the last reliable marker position;
 it does not change the integrated time lead. A recovered position far from where the rider left the
-route must also advance 150 m along it before it is believed (`RelockGate`); until then the rider counts
+route must also advance 200 m along it before it is believed (`RelockGate`); until then the rider counts
 as still off-route. While a match is unproven, progress counts one third when another piece of the route
 is clearly closer: he is usually on that one, going the other way. Otherwise junction shortcuts, the last
-150 m (on such a leg, only the finish line), and any re-lock before the first 150 m have been proven
+200 m (on such a leg, only the finish line), and any re-lock before the first 200 m have been proven
 are believed at once. No position is drawn before a reliable marker exists.
 
 The chase marker uses `curve.timeAt(riderRoutePosition) - leadSeconds`. An ahead rider sees the ghost
