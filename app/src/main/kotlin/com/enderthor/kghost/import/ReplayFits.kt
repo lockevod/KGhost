@@ -62,7 +62,8 @@ class ReplayFits(tracksDir: File, private val fitFilesDir: File) {
     private fun load(): State =
         if (!file.isFile) State()
         else runCatching { jsonWithUnknownKeys.decodeFromString<State>(file.readText()) }
-            .getOrElse { Timber.w(it, "%s unreadable; starting empty", FILE_NAME); State() }
+            // The exception quotes the file, FIT names included: log only its type.
+            .getOrElse { Timber.w("%s unreadable (%s); starting empty", FILE_NAME, it.javaClass.simpleName); State() }
 
     private fun save(state: State) {
         if (!atomicWriteText(file, jsonForStorage.encodeToString(state))) Timber.w("could not persist %s", FILE_NAME)
